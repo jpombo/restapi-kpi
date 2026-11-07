@@ -1,0 +1,190 @@
+{
+  "info": {
+    "_postman_id": "7f3c1a92-4b5e-4d8a-9c1f-2e6d8b0a5f41",
+    "name": "restapi-kpi",
+    "description": "Coleção para testar a API restapi-kpi (KPI Requirement Generator).\n\nRotas extraídas de routes/route.go. O servidor roda em http://localhost:8080.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "kpiId",
+      "value": "1",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "health"]
+        },
+        "description": "Verifica se a API está de pé."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('Servico saudavel', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.status).to.eql('healthy');",
+              "    pm.expect(json.service).to.eql('kpi-requirement-generator');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Criar KPI com Metas",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"nome\": \"Taxa de Conversao de Leads\",\n  \"descricao\": \"Percentual de leads que se tornam clientes\",\n  \"indicador_id\": 1,\n  \"tipo_meta\": \"PERCENTUAL\",\n  \"periodicidade\": \"MENSAL\",\n  \"formula_calculo\": \"(leads_convertidos / leads_totais) * 100\",\n  \"unidade_medida_kpi\": \"%\",\n  \"metas\": [\n    {\n      \"ano\": 2026,\n      \"periodo_referencia\": \"2026-01\",\n      \"valor_meta_percentual\": 25.5,\n      \"tipo_meta_realizado\": \"MAIOR_MELHOR\",\n      \"observacao\": \"Meta inicial do ano\"\n    },\n    {\n      \"ano\": 2026,\n      \"periodo_referencia\": \"2026-02\",\n      \"valor_meta_percentual\": 27.0,\n      \"valor_meta_min\": 24.0,\n      \"valor_meta_max\": 30.0,\n      \"tipo_meta_realizado\": \"MAIOR_MELHOR\",\n      \"observacao\": \"Meta com faixa minima e maxima\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis"]
+        },
+        "description": "Cria um KPI com suas metas e dispara a geracao de requisitos via Ollama (assincrono).\n\nCampos obrigatorios: nome, indicador_id, tipo_meta, periodicidade.\n\nO POST salva o ID retornado em {{kpiId}} para uso nos proximos requests."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('KPI criado', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json.kpi).to.have.property('id');",
+              "    pm.environment.set('kpiId', String(json.kpi.id));",
+              "    console.log('kpiId salvo: ' + json.kpi.id);",
+              "});",
+              "pm.test('Metas criadas', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.metas.length).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Listar KPIs",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis"]
+        },
+        "description": "Lista todos os KPIs ativos, ordenados por data_criacao DESC."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('Resposta com data e count', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json).to.have.property('data');",
+              "    pm.expect(json).to.have.property('count');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Buscar KPI por ID",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}"]
+        },
+        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('KPI e metas presentes', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json.kpi).to.have.property('id');",
+              "    pm.expect(json).to.have.property('metas');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Requisitos para KPI existente",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-requirements",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-requirements"]
+        },
+        "description": "Forca a geracao de requisitos (tecnicos e nao funcionais) via Ollama para um KPI ja existente.\n\nAtencao: requer que o Ollama esteja rodando (OLLAMA_URL no .env) e que o KPI tenha um indicador valido."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('Requisitos retornados', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json).to.have.property('requisitos');",
+              "    pm.expect(json).to.have.property('kpi_id');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
