@@ -9,16 +9,24 @@ import (
 	"time"
 
 	"kpi-requirement-generator/models"
-	"kpi-requirement-generator/service"
 
 	"github.com/gorilla/mux"
 )
 
-type KPIHandler struct {
-	kpiService *service.KPIService
+// KPIProvider isola a fronteira do serviço atrás de uma interface estreita
+// (Constituição, Princípio III) para fake nos testes de contrato.
+type KPIProvider interface {
+	CreateKPIWithMetasAndGenerateRequirements(req *models.CreateKPIRequest) (*models.CompleteKPIResponse, error)
+	GetKPIWithMetas(kpiID uint) (*models.KPI, []models.Meta, error)
+	GenerateRequirementsForExistingKPI(kpiID uint) (*models.GeneratedRequirements, error)
+	GetAllKPIs() ([]models.KPIResponse, error)
 }
 
-func NewKPIHandler(kpiService *service.KPIService) *KPIHandler {
+type KPIHandler struct {
+	kpiService KPIProvider
+}
+
+func NewKPIHandler(kpiService KPIProvider) *KPIHandler {
 	return &KPIHandler{
 		kpiService: kpiService,
 	}

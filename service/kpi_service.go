@@ -10,15 +10,20 @@ import (
 
 	"kpi-requirement-generator/database"
 	"kpi-requirement-generator/models"
-	"kpi-requirement-generator/ollama"
 )
+
+// RequirementGenerator isola a fronteira externa do Ollama atrás de uma
+// interface estreita (Constituição, Princípio III) para fake em testes.
+type RequirementGenerator interface {
+	GenerateRequirements(kpiJSON string) (string, error)
+}
 
 type KPIService struct {
 	db           *database.DB
-	ollamaClient *ollama.Client
+	ollamaClient RequirementGenerator
 }
 
-func NewKPIService(db *database.DB, ollamaClient *ollama.Client) *KPIService {
+func NewKPIService(db *database.DB, ollamaClient RequirementGenerator) *KPIService {
 	return &KPIService{
 		db:           db,
 		ollamaClient: ollamaClient,
