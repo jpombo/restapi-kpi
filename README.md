@@ -33,8 +33,16 @@ fora do versionamento:
 | `DB_LOCAL` | Senha do MySQL — o caractere `_` é interpretado como `&` |
 | `DB_NAME` | Nome do banco (`restmetas`) |
 | `OLLAMA_URL` | URL base do Ollama |
-| `OLLAMA_MODEL` | Nome do modelo a usar |
+| `OLLAMA_MODEL` | Nome do modelo a usar — valor preservado em `scripts/ollama.env` |
 | `OLLAMA_TIMEOUT` | Timeout do Ollama em segundos (padrão: 600) |
+
+> **Fallback versionado**: `OLLAMA_MODEL` também está gravado em
+> [`scripts/ollama.env`](scripts/ollama.env), versionado no repositório —
+> `.env` não é. `config.LoadConfig` lê esse arquivo quando `.env` não define
+> a variável, com precedência: **variável de processo > `.env` >
+> `scripts/ollama.env`**. Um `.env` inválido é rejeitado por inteiro (log
+> denuncia o arquivo) e o fallback assume; sem modelo definido o serviço
+> sobe com aviso em log.
 
 ## Banco de dados
 
@@ -75,6 +83,7 @@ Referência completa (payloads, respostas e códigos de status):
 
 - Coleção de chamadas de validação: `scripts/postman_collection.json`
 - DDL do banco: `scripts/schema.sql`
+- Configuração versionada do Ollama: `scripts/ollama.env`
 
 ## Estrutura do projeto
 
@@ -87,7 +96,7 @@ database/      # conexão e queries MySQL
 ollama/        # cliente HTTP ao Ollama (timeout configurável)
 models/        # estruturas compartilhadas
 config/        # carregamento de variáveis de ambiente
-scripts/       # DDL (schema.sql) e coleção de validação (Postman)
+scripts/       # DDL (schema.sql), config versionada do Ollama (ollama.env) e coleção Postman
 docs/          # documentação detalhada
 ```
 
