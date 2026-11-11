@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,6 +95,17 @@ func decodeBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]interfa
 	return payload
 }
 
+// captureLog redireciona a saída do log global para validação de observabilidade
+// (os handlers são a única saída do detalhe de erro em respostas 304).
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &buf
+}
+
 func successCreateResponse() *models.CompleteKPIResponse {
 	return &models.CompleteKPIResponse{
 		KPI: &models.KPIResponse{
@@ -177,6 +190,7 @@ func TestCreateKPI_CamposObrigatorios(t *testing.T) {
 }
 
 func TestCreateKPI_ErroServico(t *testing.T) {
+	logs := captureLog(t)
 	fake := &fakeKPIProvider{
 		createFn: func(req *models.CreateKPIRequest) (*models.CompleteKPIResponse, error) {
 			return nil, errors.New("indicador com ID 99 não encontrado")
@@ -185,17 +199,19 @@ func TestCreateKPI_ErroServico(t *testing.T) {
 	h := NewKPIHandler(fake).CreateKPIWithMetas
 	rec := doRequest(t, h, http.MethodPost, validCreateBody, nil)
 
-	// Condicionais de tratativa de erro: 304 com prefixo do contrato
+	// Condicionais de tratativa de erro: 304 sem corpo (HTTP não transporta
+	// corpo em 304) e o detalhe registrado em log (docs/endpoints.md §POST /kpis)
 	if rec.Code != http.StatusNotModified {
 		t.Errorf("esperava 304, obteve %d", rec.Code)
 	}
-	body := decodeBody(t, rec)
-	msg, _ := body["error"].(string)
-	if !strings.Contains(msg, "Falha ao inserir dados:") {
-		t.Errorf("erro deveria ter prefixo 'Falha ao inserir dados:', obteve %q", msg)
+	if rec.Body.Len() != 0 {
+		t.Errorf("304 deveria ter corpo vazio, obteve %q", rec.Body.String())
 	}
-	if body["success"] != false {
-		t.Errorf("esperava success=false")
+	if !strings.Contains(logs.String(), "Falha ao inserir dados:") {
+		t.Errorf("detalhe do erro deveria estar no log, obteve %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "Erro ao encode JSON") {
+		t.Errorf("não deveria tentar codificar corpo de 304: %q", logs.String())
 	}
 }
 
@@ -420,6 +436,7 @@ func TestGenerate_IDInvalido(t *testing.T) {
 }
 
 func TestGenerate_ErroServico(t *testing.T) {
+	logs := captureLog(t)
 	fake := &fakeKPIProvider{
 		genFn: func(id uint) (*models.GeneratedRequirements, error) {
 			return nil, errors.New("ollama fora do ar")
@@ -428,13 +445,15 @@ func TestGenerate_ErroServico(t *testing.T) {
 	h := NewKPIHandler(fake).GenerateRequirementsForKPI
 	rec := doRequest(t, h, http.MethodPost, "", map[string]string{"id": "10"})
 
+	// 304 sem corpo + detalhe no log (único canal — o service não loga)
 	if rec.Code != http.StatusNotModified {
 		t.Errorf("esperava 304, obteve %d", rec.Code)
 	}
-	body := decodeBody(t, rec)
-	msg, _ := body["error"].(string)
-	if !strings.Contains(msg, "Erro ao gerar requisitos:") {
-		t.Errorf("erro deveria ter prefixo 'Erro ao gerar requisitos:', obteve %q", msg)
+	if rec.Body.Len() != 0 {
+		t.Errorf("304 deveria ter corpo vazio, obteve %q", rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "Erro ao gerar requisitos:") {
+		t.Errorf("detalhe do erro deveria estar no log, obteve %q", logs.String())
 	}
 }
 

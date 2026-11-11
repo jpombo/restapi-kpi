@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,6 +143,36 @@ func TestGetKPIByID_FalhaQueryMetas(t *testing.T) {
 	}
 	if kpi == nil || kpi.ID != 10 {
 		t.Errorf("KPI parcial deveria ser retornado: %+v", kpi)
+	}
+}
+
+// RN-14: falha de driver no meio do resultset de metas não pode virar leitura
+// parcial silenciosa (rows.Err() deve ser propagado).
+func TestGetKPIByID_FalhaIteracaoMetas(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectQuery("WHERE id = \\? AND ativo = TRUE").WillReturnRows(
+		sqlmock.NewRows([]string{
+			"id", "indicador_id", "nome", "descricao", "tipo_meta", "periodicidade",
+			"formula_calculo", "unidade_medida_kpi", "ativo", "data_criacao",
+		}).AddRow(10, 1, "KPI Teste", nil, "MAIOR", "MENSAL", nil, nil, true, time.Now()),
+	)
+	metas := sqlmock.NewRows([]string{
+		"id", "kpi_id", "ano", "periodo_referencia", "valor_meta_numerica",
+		"valor_meta_percentual", "valor_meta_min", "valor_meta_max",
+		"tipo_meta_realizado", "observacao",
+	}).
+		AddRow(100, 10, 2026, "2026-01", 42.0, nil, nil, nil, "REAL", nil).
+		AddRow(101, 10, 2026, "2026-02", 43.0, nil, nil, nil, "REAL", nil)
+	metas.RowError(1, errors.New("conexão perdida no meio do resultset"))
+	mock.ExpectQuery("FROM meta").WillReturnRows(metas)
+
+	_, _, err := db.GetKPIByID(10)
+	if err == nil {
+		t.Fatal("esperava erro quando a iteração de metas falha (rows.Err)")
+	}
+	if !strings.Contains(err.Error(), "conexão perdida") {
+		t.Errorf("erro deveria reportar a causa da iteração, obteve: %v", err)
 	}
 }
 

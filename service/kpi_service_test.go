@@ -160,9 +160,9 @@ func TestCreateKPI_FalhaInsertMeta_Rollback(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
 	mock.ExpectExec("INSERT INTO meta").WillReturnError(errors.New("coluna desconhecida"))
-	// DEFECT (FR-007): `_, err :=` no loop cria nova variável err; o defer
-	// vê err==nil e NÃO executa rollback. Registrado em .backlog.
-	// (sem ExpectRollback — documenta o comportamento atual)
+	// BL-0001 (corrigido): o `err` da transação recebe a falha do insert e o
+	// defer executa o rollback total antes de retornar.
+	mock.ExpectRollback()
 
 	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest())
 	if err == nil {
@@ -173,6 +173,47 @@ func TestCreateKPI_FalhaInsertMeta_Rollback(t *testing.T) {
 	}
 	if resp != nil {
 		t.Errorf("esperava resposta nil, obteve %+v", resp)
+	}
+}
+
+// BL-0002 (corrigido): cada meta da resposta reflete o próprio período.
+func TestCreateKPI_MultiplasMetas_PeriodosIndependentes(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador indisponível")))
+
+	req := validCreateRequest()
+	req.Metas = []models.MetaRequest{
+		{Ano: 2026, PeriodoReferencia: "2026-01", TipoMetaRealizado: "REAL"},
+		{Ano: 2026, PeriodoReferencia: "2026-07", TipoMetaRealizado: "REAL"},
+		{Ano: 2027, PeriodoReferencia: "2027-01", TipoMetaRealizado: "REAL"},
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
+	for range req.Metas {
+		mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
+	}
+	mock.ExpectCommit()
+	mock.ExpectQuery("SELECT id, nome, descricao, unidade_medida FROM indicador").
+		WillReturnRows(indicadorRows())
+
+	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(req)
+	if err != nil {
+		t.Fatalf("esperava sucesso com 3 metas, obteve erro: %v", err)
+	}
+	if len(resp.Metas) != len(req.Metas) {
+		t.Fatalf("esperava %d metas, obteve %d", len(req.Metas), len(resp.Metas))
+	}
+	for i, m := range resp.Metas {
+		if m.PeriodoReferencia == nil {
+			t.Fatalf("meta %d com periodo_referencia nil", i)
+		}
+		if *m.PeriodoReferencia != req.Metas[i].PeriodoReferencia {
+			t.Errorf("meta %d: periodo divergente, esperado %q, obteve %q",
+				i, req.Metas[i].PeriodoReferencia, *m.PeriodoReferencia)
+		}
 	}
 }
 
@@ -579,6 +620,27 @@ func TestGetAllKPIs_FalhaQuery(t *testing.T) {
 	_, err := svc.GetAllKPIs()
 	if err == nil {
 		t.Fatal("esperava erro quando a query falha")
+	}
+}
+
+// RN-14: falha de driver no meio do resultset não pode virar listagem parcial
+// silenciosa (rows.Err() deve ser propagado).
+func TestGetAllKPIs_FalhaIteracao(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := &KPIService{db: db}
+
+	rows := sqlmock.NewRows([]string{"id", "nome", "descricao", "indicador_id", "tipo_meta", "periodicidade", "data_criacao"}).
+		AddRow(2, "KPI B", nil, 1, "MAIOR", "MENSAL", time.Now()).
+		AddRow(1, "KPI A", nil, 1, "MENOR", "ANUAL", time.Now())
+	rows.RowError(1, errors.New("conexão perdida no meio do resultset"))
+	mock.ExpectQuery("WHERE ativo = TRUE").WillReturnRows(rows)
+
+	kpis, err := svc.GetAllKPIs()
+	if err == nil {
+		t.Fatal("esperava erro quando a iteração falha (rows.Err)")
+	}
+	if kpis != nil {
+		t.Errorf("não deveria devolver listagem parcial: %+v", kpis)
 	}
 }
 

@@ -117,6 +117,11 @@ func (c *Client) GenerateRequirementsStream(kpiJSON string) (string, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("Ollama retornou status %d: %s", resp.StatusCode, string(body))
+	}
+
 	var fullResponse string
 	decoder := json.NewDecoder(resp.Body)
 
@@ -165,6 +170,12 @@ func (c *Client) GenerateRequirementsWithProgress(kpiJSON string) (string, error
 		return "", err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		log.Printf("[Ollama] Falha com status %d após %v", resp.StatusCode, time.Since(startTime))
+		return "", fmt.Errorf("Ollama retornou status %d: %s", resp.StatusCode, string(body))
+	}
 
 	log.Printf("[Ollama] Conectado, processando resposta...")
 

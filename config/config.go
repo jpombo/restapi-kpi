@@ -26,8 +26,6 @@ func LoadConfig() *Config {
 		log.Println("Arquivo .env não encontrado, usando variáveis de ambiente")
 	}
 
-	log.Println(os.Getenv("DB_LOCAL"))
-
 	// Garantir que a variável de ambiente seja lida
 	dbPort, _ := strconv.Atoi(getEnv("DB_PORT", "300"))
 	ollamaTimeout, _ := strconv.Atoi(getEnv("OLLAMA_TIMEOUT", "600"))

@@ -187,10 +187,9 @@ func TestGenerateRequirementsStream_RespostaMalformada(t *testing.T) {
 	}
 }
 
-func TestGenerateRequirementsStream_StatusErroIgnorado(t *testing.T) {
-	// DEFECT (FR-007): o fluxo de stream não verifica resp.StatusCode;
-	// um corpo JSON de erro é absorvido e a chamada retorna ("", nil).
-	// Registrado em .backlog — teste caracteriza o comportamento atual.
+func TestGenerateRequirementsStream_StatusErro(t *testing.T) {
+	// BL-0003 (corrigido): status ≠ 200 no fluxo de stream vira erro
+	// informando status e corpo, como na versão síncrona (contrato §6).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		w.Write([]byte(`{"error":"modelo não encontrado"}`))
@@ -199,11 +198,38 @@ func TestGenerateRequirementsStream_StatusErroIgnorado(t *testing.T) {
 
 	client := NewClient(srv.URL, "llama3")
 	out, err := client.GenerateRequirementsStream("{}")
-	if err != nil {
-		t.Errorf("comportamento atual não retorna erro no stream (defeito conhecido), obteve: %v", err)
+	if err == nil {
+		t.Fatal("esperava erro para status 500 no stream")
+	}
+	if !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("erro deveria citar 'status 500', obteve: %v", err)
+	}
+	if !strings.Contains(err.Error(), "modelo não encontrado") {
+		t.Errorf("erro deveria citar o corpo da resposta, obteve: %v", err)
 	}
 	if out != "" {
-		t.Errorf("comportamento atual retorna string vazia, obteve %q", out)
+		t.Errorf("esperava resposta vazia em caso de erro, obteve %q", out)
+	}
+}
+
+func TestGenerateRequirementsWithProgress_StatusErro(t *testing.T) {
+	// BL-0003 (corrigido): mesma checagem de status na variante com progresso.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		w.Write([]byte(`{"error":"upstream indisponível"}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "llama3")
+	out, err := client.GenerateRequirementsWithProgress("{}")
+	if err == nil {
+		t.Fatal("esperava erro para status 502 no fluxo com progresso")
+	}
+	if !strings.Contains(err.Error(), "status 502") {
+		t.Errorf("erro deveria citar 'status 502', obteve: %v", err)
+	}
+	if out != "" {
+		t.Errorf("esperava resposta vazia em caso de erro, obteve %q", out)
 	}
 }
 

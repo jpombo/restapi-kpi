@@ -30,7 +30,7 @@ nenhuma asserção de lógica interna (FR-003/SC-004).
 |--------------------|--------|----------------|
 | Corpo não é JSON válido (vazio/ilegível) | 400 | `success: false`, `error` contendo `JSON inválido: ...`, `timestamp` |
 | Campo obrigatório ausente (`nome`, `indicador_id`, `tipo_meta`, `periodicidade` — testar cada um) | 400 | `error` nomeando o campo: `campo '<nome>' é obrigatório` |
-| Serviço reporta falha de persistência | 304 | `error` iniciando por `Falha ao inserir dados: ...` |
+| Serviço reporta falha de persistência | 304 | **vazio** (HTTP 304 não transporta corpo); prefixo `Falha ao inserir dados: ...` em log |
 
 ## 2. `GET /api/v1/kpis` (listagem)
 
@@ -66,7 +66,7 @@ Sucesso → `200` com `CompleteKPIResponse` (`kpi`, `metas`, `success: true`).
 | Falha na fronteira | Status | Corpo esperado |
 |--------------------|--------|----------------|
 | `id` não numérico | 400 | `error`: `ID inválido` |
-| Serviço reporta falha em qualquer etapa | 304 | `error` iniciando por `Erro ao gerar requisitos: ...` |
+| Serviço reporta falha em qualquer etapa | 304 | **vazio** (HTTP 304 não transporta corpo); prefixo `Erro ao gerar requisitos: ...` em log |
 
 Sucesso → `200` com `{"success": true, "kpi_id": N, "requisitos": {...},
 "message": "Requisitos gerados com sucesso"}`.

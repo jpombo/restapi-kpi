@@ -72,7 +72,7 @@ PT-BR (FR-009).
 | ID | Regra | Sucesso | Falhas | Teste(s) |
 |----|-------|---------|--------|----------|
 | RN-01 | Criação exige indicador existente antes de qualquer escrita | indicador encontrado → segue para insert | indicador ausente → erro "não encontrado", zero escritas | `service.TestCreateKPI_Success` / `service.TestCreateKPI_IndicadorNaoEncontrado` |
-| RN-02 | KPI + metas em transação única com rollback total | todos os inserts OK → commit | falha no insert do KPI → rollback total; falha no insert de meta → erro retornado (rollback ausente é defeito registrado, ver §6) | `service.TestCreateKPI_Success` / `service.TestCreateKPI_FalhaInsertKPI_Rollback`, `service.TestCreateKPI_FalhaInsertMeta_Rollback` |
+| RN-02 | KPI + metas em transação única com rollback total | todos os inserts OK → commit | falha no insert do KPI → rollback total; falha no insert de meta → erro retornado + rollback total | `service.TestCreateKPI_Success` / `service.TestCreateKPI_FalhaInsertKPI_Rollback`, `service.TestCreateKPI_FalhaInsertMeta_Rollback` |
 | RN-03 | Commit só após todas as inserções | commit OK → segue | falha no commit → erro, sem resposta de sucesso | `service.TestCreateKPI_Success` / `service.TestCreateKPI_FalhaCommit` |
 | RN-04 | Resposta de sucesso só com `success: true` e mensagem PT-BR | `CompleteKPIResponse` montado pós-commit com mensagem "KPI e metas criados com sucesso" | — | `service.TestCreateKPI_Success` |
 | RN-05 | Geração de requisitos é assíncrona e não bloqueia a resposta | resposta retorna com o gerador ainda bloqueado (`TestCreateKPI_NaoBloqueiaPorOllama`) | gerador com erro → resposta de criação inalterada e geração disparada | `service.TestCreateKPI_NaoBloqueiaPorOllama` / `service.TestCreateKPI_Success` (RN-05b) |
@@ -84,7 +84,7 @@ PT-BR (FR-009).
 | RN-11 | Geração para KPI existente propaga falha de busca/geração/gravação | fluxo completo OK → requisitos | KPI inexistente → erro; geração falha → erro; gravação falha → erro | `service.TestGenerateForExisting_Success` / `service.TestGenerateForExisting_KPINaoEncontrado`, `service.TestGenerateForExisting_FalhaGeracao`, `service.TestGenerateForExisting_FalhaSave` |
 | RN-12 | Conversão de entidades para DTOs de resposta | metas convertidas campo a campo, nulos preservados | — | `service.TestConvertToMetaResponses` |
 | RN-13 | Validação de campos obrigatórios na fronteira (nome, indicador_id, tipo_meta, periodicidade) | payload completo → processo | cada campo ausente → erro PT-BR nomeando o campo (→ 400); JSON inválido/vazio → 400 | `handlers.TestCreateKPI_Sucesso` / `handlers.TestCreateKPI_CamposObrigatorios`, `handlers.TestCreateKPI_JSONInvalido`, `handlers.TestCreateKPI_BodyVazio` |
-| RN-14 | Leituras/persistência usam queries parametrizadas e propagam erro do driver | scan OK → dados devolvidos | erro do driver → erro devolvido (nunca dados parciais silenciosos) | `database.TestCreateKPI_Success`, `database.TestGetKPIByID_Success`, `database.TestGetIndicadorByID_Success`, `database.TestGetKPIWithIndicador_Success`, `database.TestGetCategoriaNaoFuncionalID_Success`, `database.TestSaveRequisito_Success`, `database.TestSaveMeta_Success` / `database.TestGetKPIByID_KPINaoEncontrado`, `database.TestGetKPIByID_FalhaQueryMetas`, `database.TestGetIndicadorByID_NaoEncontrado`, `database.TestGetKPIWithIndicador_NaoEncontrado`, `database.TestGetCategoriaNaoFuncionalID_Ausente`, `database.TestGetCategoriaNaoFuncionalID_FalhaQuery`, `database.TestCreateKPI_FalhaExec`, `database.TestCreateMeta_FalhaExec`, `database.TestSaveRequisito_FalhaExec`, `database.TestSaveMeta_FalhaExec` |
+| RN-14 | Leituras/persistência usam queries parametrizadas e propagam erro do driver | scan OK → dados devolvidos | erro do driver → erro devolvido (nunca dados parciais silenciosos) | `database.TestCreateKPI_Success`, `database.TestGetKPIByID_Success`, `database.TestGetIndicadorByID_Success`, `database.TestGetKPIWithIndicador_Success`, `database.TestGetCategoriaNaoFuncionalID_Success`, `database.TestSaveRequisito_Success`, `database.TestSaveMeta_Success` / `database.TestGetKPIByID_KPINaoEncontrado`, `database.TestGetKPIByID_FalhaQueryMetas`, `database.TestGetIndicadorByID_NaoEncontrado`, `database.TestGetKPIWithIndicador_NaoEncontrado`, `database.TestGetCategoriaNaoFuncionalID_Ausente`, `database.TestGetCategoriaNaoFuncionalID_FalhaQuery`, `database.TestCreateKPI_FalhaExec`, `database.TestCreateMeta_FalhaExec`, `database.TestSaveRequisito_FalhaExec`, `database.TestSaveMeta_FalhaExec`, `database.TestGetKPIByID_FalhaIteracaoMetas`, `service.TestGetAllKPIs_FalhaIteracao` |
 
 Adicional: a montagem completa de `GenerateRequirementsForExistingKPI`
 orquestrando RN-07/08/09 é exercida por
@@ -109,7 +109,7 @@ interna. Espelho de
 |-------|--------|-------|
 | Corpo não é JSON válido (vazio/ilegível) | 400 | `success: false`, `error` com `JSON inválido: ...`, `timestamp` |
 | Campo obrigatório ausente (cada um) | 400 | `error` nomeando: `campo '<nome>' é obrigatório` |
-| Serviço reporta falha de persistência | 304 | `error` iniciando `Falha ao inserir dados: ...` |
+| Serviço reporta falha de persistência | 304 | **vazio** (HTTP 304 não transporta corpo); detalhe `Falha ao inserir dados: ...` em log |
 
 - **Testes**: `handlers.TestCreateKPI_JSONInvalido`,
   `handlers.TestCreateKPI_BodyVazio`,
@@ -139,8 +139,8 @@ interna. Espelho de
 - **Envio**: `id` numérico na rota, sem corpo. Sucesso → 200
   `{"success": true, "kpi_id": N, "requisitos": {...}, "message":
   "Requisitos gerados com sucesso"}`.
-- **Erros**: `id` não numérico → 400 `ID inválido`; falha de serviço → 304
-  iniciando `Erro ao gerar requisitos: ...`.
+- **Erros**: `id` não numérico → 400 `ID inválido`; falha de serviço → 304 de
+  corpo vazio com detalhe `Erro ao gerar requisitos: ...` em log.
 - **Testes**: `handlers.TestGenerate_IDInvalido`,
   `handlers.TestGenerate_ErroServico`, `handlers.TestGenerate_Sucesso`.
 
@@ -172,34 +172,59 @@ interna. Espelho de
   `ollama.TestGenerateRequirements_Timeout`,
   `ollama.TestGenerateRequirementsStream_Sucesso`,
   `ollama.TestGenerateRequirementsStream_RespostaMalformada`,
+  `ollama.TestGenerateRequirementsStream_StatusErro`,
   `ollama.TestGenerateRequirementsWithProgress_Sucesso`,
+  `ollama.TestGenerateRequirementsWithProgress_StatusErro`,
   `ollama.TestNewClient_TimeoutPadrao`,
   `ollama.TestNewClientWithTimeout`.
-- Exceção conhecida (defeito reportado, não corrigido — FR-007): o fluxo de
-  stream não verifica status HTTP; ver
-  `ollama.TestGenerateRequirementsStream_StatusErroIgnorado` e §6.
+- As duas variantes de stream checam `resp.StatusCode` (status ≠ 200 → erro
+  informando status e corpo, como a versão síncrona); ver
+  `ollama.TestGenerateRequirementsStream_StatusErro` e §6.
 
 ## 6. Defeitos descobertos pelos testes (FR-007)
 
-Os testes **preservam** o comportamento atual; correções são decisões
-separadas. Registro completo em `.backlog` (não versionado) e na descrição do
-PR:
+Registro histórico — os testes originalmente **preservavam** o comportamento
+defeituoso (caracterização) e as correções entraram depois, com seus casos de
+teste passando a asserir o comportamento correto. O registro durável com
+evidências é o `.backlog` (não versionado) e a descrição do PR:
 
-1. **Rollback ausente em falha de insert de meta** — em
-   `service.CreateKPIWithMetasAndGenerateRequirements`, o `err` do `tx.Exec`
-   dentro do loop é sombreado (`:=` no bloco do `for`); o `defer` de rollback
-   vê `err == nil` e não desfaz a transação (carregamento de conexão em caso
-   real). Coberto por `service.TestCreateKPI_FalhaInsertMeta_Rollback`
-   (asserção atual: erro retornado, sem `ExpectRollback`).
-2. **Aliasing de `PeriodoReferencia` com múltiplas metas** — o endereço
-   `&metaReq.PeriodoReferencia` aponta para a variável do loop (`go 1.21`;
-   sem semântica de variável por iteração): com 2+ metas todas apontam para o
-   último período. NÃO há teste que valide comportamento incorreto; comportamento
-   só é observável com N ≥ 2 metas.
-3. **Stream ignora status HTTP** — `GenerateRequirementsStream` e
-   `GenerateRequirementsWithProgress` não checam `resp.StatusCode`; corpo de
-   erro JSON é absorvido e retorna `("", nil)`. Caracterizado por
-   `ollama.TestGenerateRequirementsStream_StatusErroIgnorado`.
+1. **Rollback ausente em falha de insert de meta** (BL-0001, corrigido) — o
+   `err` do `tx.Exec` dentro do loop era sombreado (`:=`); o `defer` de
+   rollback via `err == nil` e não desfazia a transação. Corrigido com
+   atribuição ao `err` da função. Coberto por
+   `service.TestCreateKPI_FalhaInsertMeta_Rollback` (erro retornado **e**
+   `ExpectRollback`).
+2. **Aliasing de `PeriodoReferencia` com múltiplas metas** (BL-0002,
+   corrigido) — `&metaReq.PeriodoReferencia` apontava para a variável do loop
+   (`go 1.21`; sem semântica de variável por iteração): com 2+ metas todas
+   recebiam o último período na resposta. Corrigido com cópia local por
+   iteração. Coberto por
+   `service.TestCreateKPI_MultiplasMetas_PeriodosIndependentes` (N = 3).
+3. **Stream ignorava status HTTP** (BL-0003, corrigido) —
+   `GenerateRequirementsStream` e `GenerateRequirementsWithProgress` não
+   checavam `resp.StatusCode`; corpo de erro JSON era absorvido e a chamada
+   retornava `("", nil)`. Corrigido com o mesmo check da versão síncrona.
+   Coberto por `ollama.TestGenerateRequirementsStream_StatusErro` e
+   `ollama.TestGenerateRequirementsWithProgress_StatusErro`.
+4. **Detalhe dos erros 304 se perdia** (BL-0004, corrigido) — o corpo de um
+   304 é descartado pelo HTTP (Go recusa a escrita) e nenhum handler
+   registrava a mensagem: em `POST /kpis/{id}/generate-requirements` a causa
+   da falha não aparecia nem no corpo nem no log (contrariava
+   `docs/endpoints.md` §erros). Corrigido com log em `respondWithError` +
+   supressão da tentativa de encode em status sem corpo. Coberto por
+   `handlers.TestCreateKPI_ErroServico` e `handlers.TestGenerate_ErroServico`
+   (corpo vazio **e** detalhe em log).
+5. **`rows.Err()` ignorado** (BL-0005, corrigido) — falha de driver no meio do
+   resultset devolvia metas/listagem parciais com `err == nil`, violando
+   RN-14. Corrigido com a checagem após o loop em `database.GetKPIByID` e
+   `service.GetAllKPIs`. Coberto por `database.TestGetKPIByID_FalhaIteracaoMetas`
+   e `service.TestGetAllKPIs_FalhaIteracao`.
+6. **Senha do banco em log** (BL-0006, corrigido) — `config.LoadConfig`
+   imprimia `DB_LOCAL` (a credencial) em todo startup. Corrigido com remoção
+   do log. Coberto por `config.TestLoadConfig_NaoExpoeSenhaEmLog`.
+
+Defeitos menores (P3) descobertos na mesma análise estão registrados como
+`status: aberto` em `.backlog` (BL-0007 … BL-0015) e não afetam a suíte.
 
 ## 7. Estrutura dos arquivos de teste
 

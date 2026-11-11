@@ -99,7 +99,9 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `
 
-		_, err := tx.Exec(
+		// Atribuição a `err` (variável da função, sem `:=`) para que o defer
+		// de rollback enxergue a falha da transação (BL-0001).
+		_, err = tx.Exec(
 			metaQuery,
 			kpiID,
 			metaReq.Ano,
@@ -116,10 +118,15 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
 			return nil, fmt.Errorf("erro ao inserir meta: %w", err)
 		}
 
+		// Cópia local: com go 1.21 a variável de range é única por loop;
+		// apontar para o campo de metaReq faria todas as metas da resposta
+		// compartilharem o período da última (BL-0002).
+		periodo := metaReq.PeriodoReferencia
+
 		metasCriadas = append(metasCriadas, models.Meta{
 			KPIID:               uint(kpiID),
 			Ano:                 metaReq.Ano,
-			PeriodoReferencia:   &metaReq.PeriodoReferencia,
+			PeriodoReferencia:   &periodo,
 			ValorMetaNumerica:   metaReq.ValorMetaNumerica,
 			ValorMetaPercentual: metaReq.ValorMetaPercentual,
 			ValorMetaMin:        metaReq.ValorMetaMin,
@@ -362,6 +369,12 @@ func (s *KPIService) GetAllKPIs() ([]models.KPIResponse, error) {
 			return nil, err
 		}
 		kpis = append(kpis, kpi)
+	}
+
+	// RN-14: erro de driver no meio do resultset não pode virar listagem
+	// parcial silenciosa.
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return kpis, nil
