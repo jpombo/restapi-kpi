@@ -14,7 +14,7 @@ partir dos KPIs — retornando ao chamador o status do processamento.
 |------|--------------|------------|
 | Go 1.21+ | **Sim** | Compilação e execução do serviço |
 | MySQL 8.x | **Sim** | Banco `restmetas` (DDL em `scripts/schema.sql`) |
-| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; apenas a geração de requisitos falha de forma controlada (HTTP 304) ou em log |
+| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; apenas a geração de requisitos falha de forma controlada (HTTP 304) ou em log. Modelo usado: `kpi-requirement-generator` (recriável com `scripts/Modelfile`) |
 
 > **Nota de hardware**: o Ollama pode consumir 100% da CPU em máquinas antigas.
 > Durante o desenvolvimento, valide os endpoints sem Ollama antes de subi-lo.
@@ -57,6 +57,25 @@ O script cria o banco `restmetas`, as tabelas e os seeds necessários
 > indicador manualmente antes de criar KPIs — a criação retorna **304** se o
 > `indicador_id` não existir.
 
+## Modelo do Ollama
+
+A definição completa do modelo que gera requisitos está versionada em
+[`scripts/Modelfile`](scripts/Modelfile) — extraída de
+`ollama show kpi-requirement-generator`: base `mistral:7b-instruct-q4_0`,
+prompt de sistema, template de chat e parâmetros (`temperature 0.3`,
+`top_k 40`, `top_p 0.9`, `num_ctx 4096`, `repeat_penalty 1.1`, stops).
+
+Para recuperar o mesmo comportamento numa máquina nova (ou após perder o
+modelo):
+
+```bash
+ollama create kpi-requirement-generator -f scripts/Modelfile
+```
+
+O nome criado deve ser igual ao de `OLLAMA_MODEL` (`scripts/ollama.env`) —
+o `Modelfile` define **como** o modelo é feito, o `ollama.env` define **qual**
+modelo a API chama.
+
 ## Executando o serviço
 
 ```bash
@@ -84,6 +103,7 @@ Referência completa (payloads, respostas e códigos de status):
 - Coleção de chamadas de validação: `scripts/postman_collection.json`
 - DDL do banco: `scripts/schema.sql`
 - Configuração versionada do Ollama: `scripts/ollama.env`
+- Definição do modelo Ollama (recriação): `scripts/Modelfile`
 
 ## Estrutura do projeto
 
@@ -96,7 +116,7 @@ database/      # conexão e queries MySQL
 ollama/        # cliente HTTP ao Ollama (timeout configurável)
 models/        # estruturas compartilhadas
 config/        # carregamento de variáveis de ambiente
-scripts/       # DDL (schema.sql), config versionada do Ollama (ollama.env) e coleção Postman
+scripts/       # DDL (schema.sql), config do Ollama (ollama.env), Modelfile e coleção Postman
 docs/          # documentação detalhada
 ```
 
