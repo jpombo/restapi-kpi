@@ -20,7 +20,7 @@ processamento**.
 | 1 | **Entrada** | Receber as chamadas HTTP dos endpoints, validar o payload e encaminhar ao serviço | `routes/route.go` + `handlers/` | Requisições HTTP (JSON) | Resposta HTTP ao chamador |
 | 2 | **Processamento** | Gerar requisitos de KPI por IA (Ollama), com timeout e tratamento de falha | `ollama/client.go` + `service/` | Dados serializados do KPI (JSON) | Requisitos gerados (JSON) ou erro controlado |
 | 3 | **Persistência** | Gravar os dados no MySQL em transações atômicas, com rollback em falha | `database/db.go` + `service/` | KPI, metas e requisitos | Linhas gravadas (ou rollback) |
-| 4 | **Retorno** | Devolver ao chamador o status do processamento (sucesso/falha) em JSON | `handlers/` | Resultado do serviço | Código HTTP + corpo JSON (200/400/404/500); **304 com corpo vazio** — detalhes apenas no log |
+| 4 | **Retorno** | Devolver ao chamador o status do processamento (sucesso/falha) em JSON | `handlers/` | Resultado do serviço | Código HTTP + corpo JSON (200/400/404/500 na criação); geração síncrona mantém **304 com corpo vazio** — detalhes apenas no log |
 
 ## Diagrama de fluxo
 
@@ -39,9 +39,12 @@ sequenceDiagram
     C->>E: POST /api/v1/kpis (JSON)
     E->>E: valida payload (nome, indicador_id, tipo_meta, periodicidade)
     E->>P: transação: INSERT kpi + INSERT metas
-    alt falha na transação ou indicador inexistente
+    alt indicador inexistente
+        P-->>E: sql.ErrNoRows
+        E-->>C: 404 Not Found (mensagem PT-BR do serviço)
+    else falha na transação
         P-->>E: rollback
-        E-->>C: 304 Not Modified (falha ao inserir)
+        E-->>C: 500 Internal Server Error (mensagem amigável + log)
     else sucesso
         P-->>E: commit
         E-->>C: 200 OK (kpi + metas)
@@ -120,7 +123,29 @@ planas.
 | Ollama fora do ar | Criação e consulta de KPI **continuam funcionando**; a geração de requisitos falha apenas em log (assíncrona) ou retorna 304 (síncrona) |
 | CPU da máquina de dev | O Ollama pode saturar 100% da CPU em máquinas antigas — evite disparos em massa durante desenvolvimento |
 | Atomicidade | KPI + metas numa única transação (rollback total); requisitos gerados em transação separada |
-| Status de falha de persistência | HTTP **304 Not Modified** (semântica atual do serviço, mantida por ser PoC) |
+| Status de falha de persistência na criação | HTTP **500** com mensagem amigável PT-BR (`O processo apresentou problemas ao inserir os dados: ...`) e detalhe no log; indicador inexistente → **404**. A geração síncrona mantém **304** (semântica atual do serviço, mantida por ser PoC) |
+
+## Ciclo de vida (agente + shutdown)
+
+O serviço executa um **agente de processamento em segundo plano** (singleton
+por instância, `service/kpi_agent.go`) ao lado do servidor HTTP:
+
+- **Start**: `main.go` cria o contexto de ciclo de vida com
+  `signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)`
+  e inicia `agente.Run(ctx)` numa goroutine. O agente executa **um ciclo
+  imediato** (retomada de pendentes — FR-011) e depois varre a cada 60 s.
+- **Varredura**: seleciona KPIs com `status IN ('CRIADO','FALHA')` elegíveis
+  (cooldown de 15 min até 5 falhas, depois 24 h), adquire o claim em memória,
+  gera requisitos via Ollama e transiciona o status em transação única
+  (`PROCESSADO` no sucesso, `FALHA` na falha — FR-006/FR-016).
+- **Shutdown** (SIGINT/SIGTERM), nesta ordem (FR-009):
+  1. cancela o contexto → gerações em voo abortam **sem** virar `FALHA`
+     (cancelamento não é falha de negócio) e claims são liberados;
+  2. drena o agente com **timeout de 5 s** (nunca pendura o shutdown);
+  3. `server.Shutdown(ctx)` com timeout de 10 s (drena requisições ativas);
+  4. `db.Close()` **por último** — nenhum uso restante da conexão.
+- **Retomada**: ao reiniciar, o ciclo imediato do agente reprocesa os
+  registros `CRIADO`/`FALHA` deixados pelo encerramento anterior (FR-011).
 
 ## Onde ir a seguir
 

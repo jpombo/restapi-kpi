@@ -7,8 +7,9 @@
 **Base URL**: `http://localhost:8080/api/v1` · **Content-Type**:
 `application/json` (respostas, por middleware global).
 
-Todas as mensagens de erro e observações estão em PT-BR; datas no formato
-dd/mm/aaaa quando exibidas em documentação.
+Todas as mensagens de erro e observações estão em PT-BR; valores de data/hora
+exibidos (inclusive os campos das respostas `created_at` e `timestamp`) no
+formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 
 ## Índice
 
@@ -37,9 +38,10 @@ dd/mm/aaaa quando exibidas em documentação.
 
 ## 2. POST /kpis
 
-- **Fronteiras**: entrada, persistência (transação) e processamento
-  (**assíncrono** — dispara após a resposta; o status retornado refere-se à
-  persistência).
+- **Fronteiras**: entrada e persistência (transação). A criação **não chama
+  a IA**: o registro nasce com `status = "CRIADO"` e o processamento de
+  requisitos fica a cargo do agente em segundo plano ou do endpoint manual
+  de geração (FR-001, FR-002).
 - **Requisição**: corpo JSON.
 
 | Campo | Obrigatório | Tipo | Descrição |
@@ -66,6 +68,13 @@ Cada item de `metas`:
 \* Validado apenas pela presença dos 4 campos obrigatórios do KPI no handler;
 as validações dos campos de `metas` não são aplicadas pela API hoje
 (observação de implementação).
+
+> **Persistência das metas (FR-003, FR-008, SC-006/SC-007)**: as metas são
+> gravadas na **mesma transação** do KPI — um erro em qualquer `INSERT`
+> reverte KPI **e** metas (rollback total, zero linhas efetivadas). A
+> resposta **200** ecoa em `metas[]` exatamente o conjunto persistido
+> (campos do request: `ano`, `periodo_referencia`, valores e
+> `tipo_meta_realizado`).
 
 **Exemplo de requisição**:
 
@@ -94,12 +103,14 @@ as validações dos campos de `metas` não são aplicadas pela API hoje
 
 | Status | Quando |
 |--------|--------|
-| **200 OK** | KPI e metas persistidos; corpo: `{ "kpi": {...}, "metas": [...], "success": true, "message": "KPI e metas criados com sucesso" }` |
-| **400 Bad Request** | JSON inválido ou campo obrigatório ausente (`"campo 'nome' é obrigatório"`, `"JSON inválido: ..."`). Corpo: `{ "success": false, "error": "...", "timestamp": "..." }` |
-| **304 Not Modified** | Falha de persistência: `indicador_id` inexistente ou erro de transação. **Corpo vazio** — HTTP 304 não transporta corpo; o detalhe do erro (`"Falha ao inserir dados: ..."`) aparece apenas no **log do serviço** |
+| **200 OK** | KPI e metas persistidos; corpo: `{ "kpi": {..., "status": "CRIADO"}, "metas": [...], "success": true, "message": "KPI e metas criados com sucesso" }` — `kpi.status` sempre presente; `erro_processamento` omitido |
+| **400 Bad Request** | JSON inválido ou campo obrigatório ausente (`"campo 'nome' é obrigatório"`, `"JSON inválido: ..."`). Corpo: `{ "success": false, "error": "...", "timestamp": "dd/mm/aaaa HH:mm" }` |
+| **404 Not Found** | `indicador_id` inexistente (`"indicador com ID 99 não encontrado"` — entrada do cliente, mensagem PT-BR do serviço) |
+| **500 Internal Server Error** | Falha de transação/persistência. Corpo: `{ "success": false, "error": "O processo apresentou problemas ao inserir os dados: ...", "timestamp": "dd/mm/aaaa HH:mm" }` — mensagem amigável em PT-BR (FR-003/SC-006), detalhe técnico completo também no **log do serviço**; nenhum ID de registro não confirmado é exposto |
 
-> A geração de requisitos via Ollama acontece **depois** da resposta, em plano
-> de fundo. Seu sucesso/falha não altera o status acima.
+> Este endpoint **não** dispara geração de requisitos: `kpi.status` permanece
+> `CRIADO` até que o agente em segundo plano (ou o endpoint manual §5)
+> processe o registro — ver `status`/`erro_processamento` nas consultas §3/§4.
 
 ---
 
@@ -122,11 +133,16 @@ as validações dos campos de `metas` não são aplicadas pela API hoje
       "indicador_id": 1,
       "tipo_meta": "PERCENTUAL",
       "periodicidade": "MENSAL",
-      "created_at": "2026-11-08T10:00:00Z"
+      "created_at": "08/11/2026 10:00",
+      "status": "CRIADO"
     }
   ],
   "count": 1
 }
+
+> Cada item inclui `status` (`CRIADO` \| `PROCESSADO` \| `FALHA`) e
+> `erro_processamento` (presente **apenas** quando `status = "FALHA"` —
+> `omitempty`; FR-010, FR-018).
 ```
 
 **Resultado vazio** (nenhum KPI ativo):
@@ -152,12 +168,27 @@ as validações dos campos de `metas` não são aplicadas pela API hoje
 ```json
 {
   "kpi": { "id": 1, "nome": "...", "indicador_id": 1, "tipo_meta": "PERCENTUAL",
-           "periodicidade": "MENSAL", "created_at": "2026-11-08T10:00:00Z" },
+           "periodicidade": "MENSAL", "created_at": "08/11/2026 10:00",
+           "status": "FALHA",
+           "erro_processamento": "Falha ao gerar requisitos: timeout no Ollama" },
   "metas": [
     { "id": 1, "ano": 2026, "periodo_referencia": "2026-01",
       "valor_meta_percentual": 25.5, "tipo_meta_realizado": "MAIOR_MELHOR",
       "observacao": "Meta inicial do ano" }
   ],
+  "requisitos_gerados": {
+    "kpi_analisado": { "id": 1, "nome": "...", "tipo_meta": "PERCENTUAL",
+                       "periodicidade": "MENSAL" },
+    "requisitos_tecnicos": [
+      { "codigo": "REQ-001", "titulo": "...", "descricao": "...",
+        "prioridade": "ALTA", "complexidade_estimada": "MEDIA" }
+    ],
+    "requisitos_nao_funcionais": [
+      { "codigo": "REQ-NF-001", "titulo": "...", "descricao": "...",
+        "categoria": "SEGURANCA", "prioridade": "MEDIA",
+        "complexidade_estimada": "BAIXA" }
+    ]
+  },
   "success": true
 }
 ```
@@ -167,6 +198,16 @@ as validações dos campos de `metas` não são aplicadas pela API hoje
 | **200 OK** | KPI encontrado (com lista de metas) |
 | **400 Bad Request** | `id` não numérico (`"ID inválido"`) |
 | **404 Not Found** | KPI inexistente (`"KPI não encontrado: ..."`) |
+
+> `kpi.status` sempre presente (FR-015); `erro_processamento` expõe o motivo
+> em PT-BR da última falha quando `status = "FALHA"` (FR-018) e é omitido
+> nos demais estados.
+>
+> `requisitos_gerados` (SC-009): presente por ID sempre que houver conjunto
+> vigente no banco (`PROCESSADO` garante a presença; `CRIADO`, nunca
+> processado, omite o campo). `metas_sugeridas`/`criterios_aceitacao` não são
+> persistidos e ficam ausentes. A **lista** (`GET /kpis`) não inclui
+> requisitos (shape `KPIResponse`).
 
 ---
 
@@ -193,19 +234,27 @@ as validações dos campos de `metas` não são aplicadas pela API hoje
       { "codigo": "REQ-NF-001", "titulo": "...", "descricao": "...",
         "categoria": "Seguranca", "prioridade": "MEDIA",
         "complexidade_estimada": "BAIXA" }
-    ],
-    "metas_sugeridas": [],
-    "criterios_aceitacao": []
+    ]
   },
   "message": "Requisitos gerados com sucesso"
 }
 ```
 
+> `metas_sugeridas`/`criterios_aceitacao` aparecem apenas quando presentes
+> na saída do Ollama (`omitempty` — conjuntos vazios são omitidos); os
+> requisitos persistidos em `requisitos_tecnicos`/`requisitos_nao_funcionais`
+> retornam integralmente.
+
 | Status | Quando |
 |--------|--------|
-| **200 OK** | Requisitos gerados e persistidos |
+| **200 OK** | Requisitos gerados e persistidos; o conjunto anterior é **substituído** na mesma transação (FR-016) |
 | **400 Bad Request** | `id` não numérico (`"ID inválido"`) |
+| **409 Conflict** | Conflito de processamento (corpo no envelope padrão): claim ativo → `"Já há um processamento em andamento para este KPI"` (FR-017); `status = FALHA` dentro do cooldown → `"Novo processamento disponível após <dd/mm/yyyy HH:mm>"` (FR-013/FR-006) |
 | **304 Not Modified** | KPI inexistente, Ollama indisponível/timeout, resposta do Ollama sem JSON válido ou falha na persistência. **Corpo vazio** (HTTP 304); detalhe do erro (`"Erro ao gerar requisitos: ..."`) apenas no **log do serviço** |
+
+> As regras deste endpoint espelham o agente em segundo plano (FR-013):
+> a barreira de cooldown aplica-se **apenas** a `FALHA`; `CRIADO` e
+> `PROCESSADO` seguem direto para a geração.
 
 > Sem Ollama em execução, este endpoint retorna **304** — os demais endpoints
 > continuam funcionais.

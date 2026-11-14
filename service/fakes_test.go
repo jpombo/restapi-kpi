@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -35,10 +36,15 @@ func newBlockingFakeGenerator() *fakeGenerator {
 	return f
 }
 
-func (f *fakeGenerator) GenerateRequirements(kpiJSON string) (string, error) {
+func (f *fakeGenerator) GenerateRequirements(ctx context.Context, kpiJSON string) (string, error) {
 	f.once.Do(func() { close(f.called) })
 	if f.release != nil {
-		<-f.release
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			// Cancelamento (shutdown) aborta a geração em voo (FR-009).
+			return "", ctx.Err()
+		}
 	}
 	return f.response, f.err
 }

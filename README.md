@@ -54,8 +54,9 @@ O script cria o banco `restmetas`, as tabelas e os seeds necessários
 (`tipo_requisito` com IDs fixos 1 e 2, categorias não funcionais).
 
 > A tabela `indicador` **não é populada pela API**. Insira ao menos um
-> indicador manualmente antes de criar KPIs — a criação retorna **304** se o
-> `indicador_id` não existir.
+> indicador manualmente antes de criar KPIs — a criação retorna **404** com
+> mensagem PT-BR se o `indicador_id` não existir (falha de transação retorna
+> **500** com mensagem amigável).
 
 ## Modelo do Ollama
 
@@ -85,12 +86,25 @@ go run main.go
 O serviço sobe na porta **8080** e loga os endpoints disponíveis no início da
 execução.
 
+### Ciclo de vida e encerramento
+
+- **Agente em segundo plano**: um singleton processa KPIs `CRIADO`/`FALHA`
+  (retomada imediata no start e varredura a cada 60 s). A criação de KPI
+  **nunca** chama o Ollama — a geração é feita pelo agente ou pelo endpoint
+  síncrono.
+- **Encerramento gracioso** (`Ctrl+C` / `SIGTERM`): cancela o contexto →
+  drena o agente (timeout 5 s) → `server.Shutdown` (timeout 10 s) → fecha o
+  banco **por último**. Gerações em andamento abortam sem marcar `FALHA` e
+  os claims são liberados.
+- **Retomada**: ao reiniciar, registros `CRIADO`/`FALHA` pendentes são
+  reprocesados automaticamente pelo ciclo inicial do agente (FR-011).
+
 ## Endpoints
 
 | Método | Caminho | Propósito |
 |--------|---------|-----------|
 | GET | `/api/v1/health` | Health check |
-| POST | `/api/v1/kpis` | Criar KPI com metas (geração de requisitos assíncrona) |
+| POST | `/api/v1/kpis` | Criar KPI com metas (`status = CRIADO`; geração via agente) |
 | GET | `/api/v1/kpis` | Listar KPIs ativos |
 | GET | `/api/v1/kpis/{id}` | Buscar KPI com metas por ID |
 | POST | `/api/v1/kpis/{id}/generate-requirements` | Gerar requisitos (síncrono) para KPI existente |
@@ -108,7 +122,7 @@ Referência completa (payloads, respostas e códigos de status):
 ## Estrutura do projeto
 
 ```
-main.go        # bootstrap: config, banco, cliente Ollama, rotas, servidor
+main.go        # bootstrap: config, banco, cliente Ollama, agente, rotas, servidor + shutdown gracioso
 routes/        # fronteira de entrada: roteamento dos endpoints
 handlers/      # HTTP: validação de payload e respostas
 service/       # orquestração: transações e chamada ao Ollama

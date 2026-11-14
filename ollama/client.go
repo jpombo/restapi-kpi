@@ -2,6 +2,7 @@ package ollama
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -59,7 +60,10 @@ func NewClientWithTimeout(baseURL, modelName string, timeoutSeconds int) *Client
 	}
 }
 
-func (c *Client) GenerateRequirements(kpiJSON string) (string, error) {
+// GenerateRequirements chama o Ollama respeitando o context do chamador:
+// cancelar/encerrar o contexto aborta a request em voo prontamente
+// (research R6 — graceful shutdown da US3).
+func (c *Client) GenerateRequirements(ctx context.Context, kpiJSON string) (string, error) {
 	url := fmt.Sprintf("%s/api/generate", c.BaseURL)
 
 	reqBody := GenerateRequest{
@@ -76,7 +80,13 @@ func (c *Client) GenerateRequirements(kpiJSON string) (string, error) {
 
 	fmt.Printf("Enviando requisição para Ollama (timeout: %v)...\n", c.HTTPClient.Timeout)
 
-	resp, err := c.HTTPClient.Post(url, "application/json", bytes.NewBuffer(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(jsonBody))
+	if err != nil {
+		return "", fmt.Errorf("erro ao montar request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}

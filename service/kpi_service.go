@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 // RequirementGenerator isola a fronteira externa do Ollama atrás de uma
 // interface estreita (Constituição, Princípio III) para fake em testes.
 type RequirementGenerator interface {
-	GenerateRequirements(kpiJSON string) (string, error)
+	GenerateRequirements(ctx context.Context, kpiJSON string) (string, error)
 }
 
 type KPIService struct {
@@ -30,8 +31,9 @@ func NewKPIService(db *database.DB, ollamaClient RequirementGenerator) *KPIServi
 	}
 }
 
-// CreateKPIWithMetasAndGenerateRequirements cria KPI, metas e gera requisitos via Ollama
-// Retorna erro APENAS se houver falha nos inserts (rollback completo)
+// CreateKPIWithMetasAndGenerateRequirements cria KPI, metas (sem chamar
+// Ollama — FR-001). Erros tipados: ErrIndicadorNaoEncontrado (entrada) ou
+// falha de transação (rollback completo; FR-003, SC-006).
 func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.CreateKPIRequest) (*models.CompleteKPIResponse, error) {
 	log.Printf("Iniciando criação do KPI: %s", req.Nome)
 
@@ -54,7 +56,9 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
 	err = tx.QueryRow("SELECT id FROM indicador WHERE id = ?", req.IndicadorID).Scan(&indicadorID)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("indicador com ID %d não encontrado", req.IndicadorID)
+			// sentinela permite ao handler responder 404 (entrada inválida)
+			// em vez de 500 (falha de servidor) — FR-003/SC-006
+			return nil, fmt.Errorf("indicador com ID %d %w", req.IndicadorID, ErrIndicadorNaoEncontrado)
 		}
 		return nil, fmt.Errorf("erro ao verificar indicador: %w", err)
 	}
@@ -145,45 +149,10 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
 
 	log.Printf("Transação commitada com sucesso para KPI %d", kpiID)
 
-	// 5. Buscar indicador completo (fora da transação)
-	indicador, err := s.db.GetIndicadorByID(req.IndicadorID)
-	if err != nil {
-		log.Printf("Aviso: não foi possível buscar indicador: %v", err)
-		indicador = &models.Indicador{ID: req.IndicadorID, Nome: "Indicador não encontrado"}
-	}
-
-	// 6. Preparar dados para enviar ao Ollama (opcional, não afeta o status dos inserts)
-	kpiWithIndicador := &models.KPI{
-		ID:               uint(kpiID),
-		Nome:             req.Nome,
-		Descricao:        req.Descricao,
-		TipoMeta:         req.TipoMeta,
-		Periodicidade:    req.Periodicidade,
-		FormulaCalculo:   req.FormulaCalculo,
-		UnidadeMedidaKPI: req.UnidadeMedidaKPI,
-		Indicador:        indicador,
-	}
-
-	// 7. Tentar gerar requisitos via Ollama (não bloqueia o retorno de sucesso)
-	//var requirements *models.GeneratedRequirements
-	go func() {
-		// Chamada assíncrona para não bloquear a resposta
-		log.Println("Iniciando geração assíncrona de requisitos via Ollama...")
-		reqs, err := s.generateRequirementsFromKPI(kpiWithIndicador)
-		if err != nil {
-			log.Printf("Erro ao gerar requisitos via Ollama: %v", err)
-			return
-		}
-
-		// Salvar requisitos em uma nova transação
-		if err := s.saveGeneratedRequirements(uint(kpiID), reqs); err != nil {
-			log.Printf("Erro ao salvar requisitos gerados: %v", err)
-		} else {
-			log.Printf("Requisitos gerados e salvos com sucesso para KPI %d", kpiID)
-		}
-	}()
-
-	// 8. Montar resposta de sucesso
+	// 5. A criação NUNCA toca no Ollama (FR-001): o registro nasce em CRIADO
+	//    e o processamento é delegado ao agente em segundo plano (US2) ou ao
+	//    endpoint manual de geração — sem goroutine de geração aqui.
+	// 6. Montar resposta de sucesso
 	response := &models.CompleteKPIResponse{
 		KPI: &models.KPIResponse{
 			ID:            uint(kpiID),
@@ -193,6 +162,7 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
 			TipoMeta:      req.TipoMeta,
 			Periodicidade: req.Periodicidade,
 			CreatedAt:     time.Now(),
+			Status:        models.StatusCriado,
 		},
 		Metas:   convertToMetaResponses(metasCriadas),
 		Success: true,
@@ -204,7 +174,7 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
 }
 
 // generateRequirementsFromKPI prepara os dados e chama o Ollama
-func (s *KPIService) generateRequirementsFromKPI(kpi *models.KPI) (*models.GeneratedRequirements, error) {
+func (s *KPIService) generateRequirementsFromKPI(ctx context.Context, kpi *models.KPI) (*models.GeneratedRequirements, error) {
 	// Preparar request para Ollama
 	kpiRequest := &models.KPIRequest{
 		ID:               kpi.ID,
@@ -230,7 +200,7 @@ func (s *KPIService) generateRequirementsFromKPI(kpi *models.KPI) (*models.Gener
 	log.Printf("Enviando para Ollama: %s", string(kpiJSON))
 
 	// Chamar Ollama com timeout maior
-	response, err := s.ollamaClient.GenerateRequirements(string(kpiJSON))
+	response, err := s.ollamaClient.GenerateRequirements(ctx, string(kpiJSON))
 	if err != nil {
 		return nil, fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}
@@ -263,15 +233,11 @@ func (s *KPIService) parseRequirementsResponse(response string) (*models.Generat
 	return &requirements, nil
 }
 
-// saveGeneratedRequirements salva os requisitos no banco (transação separada)
-func (s *KPIService) saveGeneratedRequirements(kpiID uint, requirements *models.GeneratedRequirements) error {
-	// Iniciar transação para salvar requisitos
-	tx, err := s.db.Conn.Begin()
-	if err != nil {
-		return fmt.Errorf("erro ao iniciar transação: %w", err)
-	}
-	defer tx.Rollback()
-
+// saveGeneratedRequirements insere o novo conjunto de requisitos dentro da
+// transação recebida (FR-016: os INSERTs compartilham a transação com o
+// DELETE dos antigos e com a transição de status — ver
+// database.FinalizarGeracaoComSucesso).
+func (s *KPIService) saveGeneratedRequirements(tx *sql.Tx, kpiID uint, requirements *models.GeneratedRequirements) error {
 	// Salvar requisitos técnicos
 	for _, req := range requirements.RequisitosTecnicos {
 		_, err := tx.Exec(`
@@ -308,30 +274,66 @@ func (s *KPIService) saveGeneratedRequirements(kpiID uint, requirements *models.
 		}
 	}
 
-	// Commit da transação de requisitos
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("erro ao commitar requisitos: %w", err)
-	}
-
 	return nil
 }
 
+// finalizarSucesso conclui a geração bem-sucedida em uma única transação:
+// substitui o conjunto de requisitos e grava status=PROCESSADO limpando
+// diagnóstico de falha (FR-016, SC-009/SC-011).
+func (s *KPIService) finalizarSucesso(kpiID uint, requirements *models.GeneratedRequirements) error {
+	return s.db.FinalizarGeracaoComSucesso(kpiID, func(tx *sql.Tx) error {
+		return s.saveGeneratedRequirements(tx, kpiID, requirements)
+	})
+}
+
+// registrarFalha grava a transição para FALHA com contador incrementado e
+// motivo em PT-BR na mesma transação (FR-006, FR-018).
+func (s *KPIService) registrarFalha(kpiID uint, causa error) error {
+	motivo := "Falha ao gerar requisitos: " + causa.Error()
+	return s.db.RegistrarFalhaGeracao(kpiID, motivo)
+}
+
 // GenerateRequirementsForExistingKPI gera requisitos para um KPI existente
+// seguindo as MESMAS regras do agente (FR-013): claim atômico, barreira de
+// cooldown apenas para FALHA e transições idênticas (FR-016).
 func (s *KPIService) GenerateRequirementsForExistingKPI(kpiID uint) (*models.GeneratedRequirements, error) {
-	// Buscar KPI e indicador
+	// Buscar KPI e indicador (inclui status de processamento)
 	kpi, err := s.db.GetKPIWithIndicador(kpiID)
 	if err != nil {
 		return nil, fmt.Errorf("KPI não encontrado: %w", err)
 	}
 
-	// Gerar requisitos via Ollama
-	requirements, err := s.generateRequirementsFromKPI(kpi)
+	// Claim atômico por KPI (FR-017): recusa se o agente ou outra chamada
+	// anterior estiver processando o mesmo registro.
+	if !TryClaim(uint32(kpiID)) {
+		return nil, ErrKPIEmProcessamento
+	}
+	defer Release(uint32(kpiID))
+
+	// Barreira de cooldown APENAS para FALHA (FR-013): CRIADO e PROCESSADO
+	// seguem direto — PROCESSADO permite regeneração (FR-016).
+	if kpi.Status == models.StatusFalha {
+		ultima := dataOuZero(kpi.DataUltimaTentativa)
+		agora := time.Now()
+		if !Elegivel(kpi.Status, kpi.TentativasFalha, ultima, agora) {
+			return nil, NovoCooldownAtivo(ultima.Add(Cooldown(kpi.TentativasFalha)))
+		}
+	}
+
+	// Gerar requisitos via Ollama (o caminho manual não é cancelado pelo
+	// shutdown: o http.Server drena as requisições ativas antes de encerrar)
+	requirements, err := s.generateRequirementsFromKPI(context.Background(), kpi)
 	if err != nil {
+		// Mesma transição de falha do agente: FALHA + tentativas++ + erro
+		// PT-BR + data da tentativa (FR-006, FR-018).
+		if regErr := s.registrarFalha(kpiID, err); regErr != nil {
+			return nil, fmt.Errorf("erro ao gerar requisitos: %v (falha ao registrar transição: %v)", err, regErr)
+		}
 		return nil, err
 	}
 
-	// Salvar requisitos
-	if err := s.saveGeneratedRequirements(kpiID, requirements); err != nil {
+	// Sucesso: substituição idempotente do conjunto + status PROCESSADO.
+	if err := s.finalizarSucesso(kpiID, requirements); err != nil {
 		return nil, fmt.Errorf("erro ao salvar requisitos: %w", err)
 	}
 
@@ -343,10 +345,58 @@ func (s *KPIService) GetKPIWithMetas(kpiID uint) (*models.KPI, []models.Meta, er
 	return s.db.GetKPIByID(kpiID)
 }
 
+// GetRequisitosByKPI retorna o conjunto vigente de requisitos do KPI
+// reconstruído a partir do banco (SC-009): tipo_requisito_id 1 = técnico,
+// 2 = não funcional (com categoria resolvida). Retorna nil quando o KPI
+// nunca foi processado — o campo requisitos_gerados fica omitido (T046).
+// MetasSugeridas/CriteriosAceitacao não são persistidos (omitempty no DTO).
+func (s *KPIService) GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequirements, error) {
+	linhas, err := s.db.ListarRequisitosPorKPI(kpiID)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao buscar requisitos do KPI %d: %w", kpiID, err)
+	}
+	if len(linhas) == 0 {
+		return nil, nil
+	}
+
+	reqs := &models.GeneratedRequirements{
+		RequisitosTecnicos:      []models.RequisitoTecnico{},
+		RequisitosNaoFuncionais: []models.RequisitoNaoFuncional{},
+	}
+	for _, linha := range linhas {
+		switch linha.TipoRequisitoID {
+		case 1: // requisito técnico (saveGeneratedRequirements)
+			reqs.RequisitosTecnicos = append(reqs.RequisitosTecnicos, models.RequisitoTecnico{
+				Codigo:               linha.Codigo,
+				Titulo:               linha.Titulo,
+				Descricao:            linha.Descricao,
+				Prioridade:           linha.Prioridade,
+				ComplexidadeEstimada: linha.ComplexidadeEstimada,
+			})
+		case 2: // requisito não funcional
+			categoria := ""
+			if linha.Categoria != nil {
+				categoria = *linha.Categoria
+			}
+			reqs.RequisitosNaoFuncionais = append(reqs.RequisitosNaoFuncionais, models.RequisitoNaoFuncional{
+				Codigo:               linha.Codigo,
+				Titulo:               linha.Titulo,
+				Descricao:            linha.Descricao,
+				Categoria:            categoria,
+				Prioridade:           linha.Prioridade,
+				ComplexidadeEstimada: linha.ComplexidadeEstimada,
+			})
+		}
+	}
+
+	return reqs, nil
+}
+
 // GetAllKPIs busca todos os KPIs ativos
 func (s *KPIService) GetAllKPIs() ([]models.KPIResponse, error) {
 	query := `
-        SELECT id, nome, descricao, indicador_id, tipo_meta, periodicidade, data_criacao
+        SELECT id, nome, descricao, indicador_id, tipo_meta, periodicidade,
+               data_criacao, status, ultimo_erro
         FROM kpi
         WHERE ativo = TRUE
         ORDER BY data_criacao DESC
@@ -361,12 +411,17 @@ func (s *KPIService) GetAllKPIs() ([]models.KPIResponse, error) {
 	var kpis []models.KPIResponse
 	for rows.Next() {
 		var kpi models.KPIResponse
+		var ultimoErro *string
 		err := rows.Scan(
 			&kpi.ID, &kpi.Nome, &kpi.Descricao, &kpi.IndicadorID,
 			&kpi.TipoMeta, &kpi.Periodicidade, &kpi.CreatedAt,
+			&kpi.Status, &ultimoErro,
 		)
 		if err != nil {
 			return nil, err
+		}
+		if ultimoErro != nil {
+			kpi.ErroProcessamento = *ultimoErro
 		}
 		kpis = append(kpis, kpi)
 	}

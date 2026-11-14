@@ -1,6 +1,7 @@
 package ollama
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -32,7 +33,7 @@ func TestGenerateRequirements_ContratoRequest(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "llama3")
-	out, err := client.GenerateRequirements(`{"id":1}`)
+	out, err := client.GenerateRequirements(context.Background(), `{"id":1}`)
 	if err != nil {
 		t.Fatalf("esperava sucesso, obteve erro: %v", err)
 	}
@@ -71,7 +72,7 @@ func TestGenerateRequirements_StatusErro(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "llama3")
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	if err == nil {
 		t.Fatal("esperava erro para status 500")
 	}
@@ -88,7 +89,7 @@ func TestGenerateRequirements_RespostaMalformada(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "llama3")
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	if err == nil {
 		t.Fatal("esperava erro de decodificação")
 	}
@@ -103,7 +104,7 @@ func TestGenerateRequirements_ServidorIndisponivel(t *testing.T) {
 	srv.Close() // servidor cai antes da chamada
 
 	client := NewClient(url, "llama3")
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	if err == nil {
 		t.Fatal("esperava erro de conexão")
 	}
@@ -129,7 +130,7 @@ func TestGenerateRequirements_Timeout(t *testing.T) {
 	}
 
 	start := time.Now()
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -275,5 +276,48 @@ func TestNewClientWithTimeout(t *testing.T) {
 	client := NewClientWithTimeout("http://localhost:11434", "llama3", 5)
 	if client.HTTPClient.Timeout != 5*time.Second {
 		t.Errorf("timeout esperado 5s, obteve %v", client.HTTPClient.Timeout)
+	}
+}
+
+// T023 — cancelamento do context aborta a request prontamente (research R6).
+func TestGenerateRequirements_CancelamentoContexto(t *testing.T) {
+	recebido := make(chan struct{})
+	liberar := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(recebido)
+		// Segura o handler até o teste concluir; o aborto é do lado do
+		// cliente (context cancelado) — não depende do detection server-side.
+		select {
+		case <-r.Context().Done():
+		case <-liberar:
+		}
+	}))
+	defer srv.Close()
+	defer close(liberar) // roda antes de srv.Close (LIFO) — evita pendurar
+
+	client := NewClient(srv.URL, "modelo-teste")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.GenerateRequirements(ctx, `{"id":1}`)
+		done <- err
+	}()
+
+	select {
+	case <-recebido:
+	case <-time.After(2 * time.Second):
+		t.Fatal("servidor não recebeu a request")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("esperava erro após cancelar o context")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelamento não abortou a request (hang)")
 	}
 }

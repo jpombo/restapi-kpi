@@ -1,6 +1,6 @@
 # Testes — Execução, regras de negócio e contratos de fronteira
 
-**Feature**: 002-unit-test-coverage | **Data**: 2026-11-08
+**Feature**: 002-unit-test-coverage | **Data**: 08/11/2026
 
 Guia durável de execução e medição da suíte de testes unitários do projeto
 `restapi-kpi` (FR-008, FR-011). Um leitor consegue rodar a suíte e medir o
@@ -102,47 +102,75 @@ interna. Espelho de
 - **Envio**: JSON decodificável; obrigatórios `nome`, `indicador_id`,
   `tipo_meta`, `periodicidade`; opcionais `descricao`, `formula_calculo`,
   `unidade_medida_kpi`, `metas[]` (nulos aceitos). Sucesso → 200 com
-  `CompleteKPIResponse` (`kpi`, `metas[]`, `success: true`, `message` PT-BR).
+  `CompleteKPIResponse` (`kpi` com `status = "CRIADO"`, `metas[]` ecoando o
+  conjunto persistido, `success: true`, `message` PT-BR;
+  `requisitos_gerados` **ausente** — a criação nunca chama a IA, FR-001).
 - **Erros**:
 
 | Falha | Status | Corpo |
 |-------|--------|-------|
 | Corpo não é JSON válido (vazio/ilegível) | 400 | `success: false`, `error` com `JSON inválido: ...`, `timestamp` |
 | Campo obrigatório ausente (cada um) | 400 | `error` nomeando: `campo '<nome>' é obrigatório` |
-| Serviço reporta falha de persistência | 304 | **vazio** (HTTP 304 não transporta corpo); detalhe `Falha ao inserir dados: ...` em log |
+| Serviço reporta indicador inexistente | 404 | mensagem PT-BR do serviço (`indicador com ID 99 não encontrado`) |
+| Serviço reporta falha de transação/persistência | 500 | `error` = `O processo apresentou problemas ao inserir os dados: ...` (FR-003/SC-006); detalhe completo também em log |
 
 - **Testes**: `handlers.TestCreateKPI_JSONInvalido`,
   `handlers.TestCreateKPI_BodyVazio`,
   `handlers.TestCreateKPI_CamposObrigatorios`,
   `handlers.TestCreateKPI_ErroServico`,
+  `handlers.TestCreateKPI_IndicadorNaoEncontrado_404`,
   `handlers.TestCreateKPI_Sucesso`,
-  `handlers.TestCreateKPI_OpcionaisNulos`.
+  `handlers.TestCreateKPI_OpcionaisNulos`,
+  `handlers.TestCreateKPI_RespostaContemStatusCriado`,
+  `service.TestCreateKPI_NuncaInvocaGerador_RetornaStatusCriado`,
+  `service.TestCreateKPI_TransacaoUnica_KPIMetasAtomicas` (FR-008/SC-006/SC-007).
 
 ### 5.2 `GET /api/v1/kpis`
 
 - **Envio**: sem corpo. Sucesso → 200 `{"success": true, "data": [...],
-  "count": N}`.
+  "count": N}`; cada item inclui `status` e `erro_processamento` presente
+  **⇔** `status = "FALHA"` (contrato §1/§4, SC-011).
 - **Erros**: serviço falha → 500 com `Erro ao buscar KPIs: ...`.
 - **Testes**: `handlers.TestGetAllKPIs_Sucesso`,
-  `handlers.TestGetAllKPIs_Vazio`, `handlers.TestGetAllKPIs_ErroServico`.
+  `handlers.TestGetAllKPIs_Vazio`, `handlers.TestGetAllKPIs_ErroServico`,
+  `handlers.TestGetAllKPIs_ItensContemStatus`.
 
 ### 5.3 `GET /api/v1/kpis/{id}`
 
-- **Envio**: `id` numérico na rota. Sucesso → 200 `CompleteKPIResponse`.
+- **Envio**: `id` numérico na rota. Sucesso → 200 `CompleteKPIResponse` com
+  `kpi.status` e `kpi.erro_processamento` (⇔ `FALHA`) — contrato §4;
+  `requisitos_gerados` com o conjunto vigente reconstruído do banco quando
+  houver (`kpi_analisado` preenchido do KPI buscado), **omitido** para KPI
+  nunca processado (SC-009, T046) — a lista §5.2 não inclui requisitos.
 - **Erros**: `id` não numérico → 400 `ID inválido`; KPI inexistente → 404
-  iniciando `KPI não encontrado: ...`.
+  iniciando `KPI não encontrado: ...`; falha ao ler requisitos → 500.
 - **Testes**: `handlers.TestGetKPI_IDInvalido`,
-  `handlers.TestGetKPI_NaoEncontrado`, `handlers.TestGetKPI_Sucesso`.
+  `handlers.TestGetKPI_NaoEncontrado`, `handlers.TestGetKPI_Sucesso`,
+  `handlers.TestGetKPI_ComRequisitos_ConjuntoVigente`,
+  `handlers.TestGetKPI_FalhaAoBuscarRequisitos_500`,
+  `handlers.TestGetKPI_StatusVisivelEDivididoPorStatus`,
+  `service.TestGetRequisitosByKPI_SeparaTiposERetornaConjunto`,
+  `service.TestGetRequisitosByKPI_SemRequisitos_RetornaNil`,
+  `database.TestListarRequisitosPorKPI_Success` (+ `_Vazio`, `_FalhaQuery`).
 
 ### 5.4 `POST /api/v1/kpis/{id}/generate-requirements`
 
 - **Envio**: `id` numérico na rota, sem corpo. Sucesso → 200
   `{"success": true, "kpi_id": N, "requisitos": {...}, "message":
-  "Requisitos gerados com sucesso"}`.
-- **Erros**: `id` não numérico → 400 `ID inválido`; falha de serviço → 304 de
-  corpo vazio com detalhe `Erro ao gerar requisitos: ...` em log.
+  "Requisitos gerados com sucesso"}` — o conjunto anterior é **substituído**
+  na mesma transação do `status` (FR-016).
+- **Conflito (409, contrato §5)**: claim ativo →
+  `Já há um processamento em andamento para este KPI`;
+  `status = FALHA` antes do cooldown (15 min até 5 tentativas; 24 h da 6ª em
+  diante) → `Novo processamento disponível após <dd/mm/yyyy HH:mm>`;
+  corpo no envelope padrão `{success:false, error, timestamp}`.
+- **Erros**: `id` não numérico → 400 `ID inválido`; demais falhas de serviço
+  → 304 de corpo vazio com detalhe `Erro ao gerar requisitos: ...` em log.
 - **Testes**: `handlers.TestGenerate_IDInvalido`,
-  `handlers.TestGenerate_ErroServico`, `handlers.TestGenerate_Sucesso`.
+  `handlers.TestGenerate_ErroServico`, `handlers.TestGenerate_Sucesso`,
+  `handlers.TestGenerate_ConflitoClaim_409`,
+  `handlers.TestGenerate_CooldownAtivo_409`,
+  `service.TestRegeneracao_SubstituiRequisitosNaMesmaTransacao`.
 
 ### 5.5 `GET /api/v1/health`
 
@@ -164,12 +192,14 @@ interna. Espelho de
 | Corpo/fluxo não decodificável | erro de decodificação |
 | Servidor fora do ar | erro de chamada |
 | Tempo limite excedido | erro de timeout (timeout configurável no seam `HTTPClient`) |
+| Contexto cancelado (shutdown) | aborta a request em voo com o erro do contexto (FR-009) |
 
 - **Testes**: `ollama.TestGenerateRequirements_ContratoRequest`,
   `ollama.TestGenerateRequirements_StatusErro`,
   `ollama.TestGenerateRequirements_RespostaMalformada`,
   `ollama.TestGenerateRequirements_ServidorIndisponivel`,
   `ollama.TestGenerateRequirements_Timeout`,
+  `ollama.TestGenerateRequirements_CancelamentoContexto`,
   `ollama.TestGenerateRequirementsStream_Sucesso`,
   `ollama.TestGenerateRequirementsStream_RespostaMalformada`,
   `ollama.TestGenerateRequirementsStream_StatusErro`,
@@ -230,11 +260,15 @@ Defeitos menores (P3) descobertos na mesma análise estão registrados como
 
 | Arquivo | Papel |
 |---------|-------|
-| `service/fakes_test.go` | dublê `RequirementGenerator` (resposta/erro/bloqueio) + fábrica sqlmock |
-| `service/kpi_service_test.go` | regras RN-01 … RN-12 (núcleo de negócio) |
-| `database/db_test.go` | RN-14 — queries parametrizadas e propagação de erro |
+| `service/fakes_test.go` | dublê `RequirementGenerator` (resposta/erro/bloqueio/ctx) + fábrica sqlmock |
+| `service/kpi_service_test.go` | regras RN-01 … RN-12 (núcleo de negócio) + transações 003 |
+| `service/retry_test.go` | elegibilidade/cooldown puros (FR-006, FR-013) |
+| `service/claims_test.go` | claims em memória: aquisição, liberação, concorrência (FR-017) |
+| `service/agent_test.go` | ciclo do agente: retomada, transições, cancelamento (FR-006/FR-009/FR-011) |
+| `database/db_test.go` | RN-14 — queries parametrizadas e propagação de erro + pendentes/falha 003 |
 | `handlers/kpi_handler_test.go` | RN-13 + contratos §5.1–§5.5 com dublê `KPIProvider` |
-| `ollama/client_test.go` | contrato §5.6 com `httptest` |
+| `models/models_test.go` | data/hora PT-BR da Constituição VI (`FormatDataHoraPTBR`, `MarshalJSON`) + round-trip e omitempty de `GeneratedRequirements` (T044/T046) |
+| `ollama/client_test.go` | contrato §5.6 com `httptest` (inclui cancelamento de ctx) |
 
 Interfaces estreitas que viabilizam os dublês (sem mudança de comportamento):
 `service.RequirementGenerator` e `handlers.KPIProvider`.

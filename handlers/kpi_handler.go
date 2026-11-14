@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"kpi-requirement-generator/models"
+	"kpi-requirement-generator/service"
 
 	"github.com/gorilla/mux"
 )
@@ -20,6 +22,7 @@ type KPIProvider interface {
 	GetKPIWithMetas(kpiID uint) (*models.KPI, []models.Meta, error)
 	GenerateRequirementsForExistingKPI(kpiID uint) (*models.GeneratedRequirements, error)
 	GetAllKPIs() ([]models.KPIResponse, error)
+	GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequirements, error)
 }
 
 type KPIHandler struct {
@@ -32,7 +35,8 @@ func NewKPIHandler(kpiService KPIProvider) *KPIHandler {
 	}
 }
 
-// CreateKPIWithMetas handler para criar KPI, metas e gerar requisitos
+// CreateKPIWithMetas handler para criar KPI e metas em uma única transação
+// (a geração de requisitos via Ollama não acontece aqui — FR-001).
 func (h *KPIHandler) CreateKPIWithMetas(w http.ResponseWriter, r *http.Request) {
 	var req models.CreateKPIRequest
 
@@ -48,11 +52,19 @@ func (h *KPIHandler) CreateKPIWithMetas(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Processar KPI (insere no banco e chama Ollama)
+	// Processar KPI (insere KPI + metas na mesma transação)
 	result, err := h.kpiService.CreateKPIWithMetasAndGenerateRequirements(&req)
 	if err != nil {
-		// Em caso de erro nos inserts, retorna HTTP 304 (Not Modified)
-		respondWithError(w, http.StatusNotModified, "Falha ao inserir dados: "+err.Error())
+		// Entrada inválida (indicador inexistente) → 404 com a mensagem do
+		// serviço; falha de transação/persistência → 500 com mensagem amigável
+		// em PT-BR e detalhe no log (FR-003, SC-006). Nenhum ID de registro
+		// não confirmado é exposto. 304 não poderia transportar o corpo.
+		if errors.Is(err, service.ErrIndicadorNaoEncontrado) {
+			respondWithError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		respondWithError(w, http.StatusInternalServerError,
+			"O processo apresentou problemas ao inserir os dados: "+err.Error())
 		return
 	}
 
@@ -77,10 +89,26 @@ func (h *KPIHandler) GetKPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Conjunto vigente de requisitos (SC-009): presente por ID sempre que
+	// houver no banco; omitido quando o KPI nunca foi processado (T046).
+	reqs, err := h.kpiService.GetRequisitosByKPI(uint(id))
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError,
+			"Erro ao buscar requisitos: "+err.Error())
+		return
+	}
+
 	response := models.CompleteKPIResponse{
 		KPI:     convertToKPIResponse(kpi),
 		Metas:   convertToMetaResponses(metas),
 		Success: true,
+	}
+	if reqs != nil {
+		reqs.KPIAnalisado.ID = kpi.ID
+		reqs.KPIAnalisado.Nome = kpi.Nome
+		reqs.KPIAnalisado.TipoMeta = kpi.TipoMeta
+		reqs.KPIAnalisado.Periodicidade = kpi.Periodicidade
+		response.Requisitos = reqs
 	}
 
 	respondWithJSON(w, http.StatusOK, response)
@@ -99,6 +127,13 @@ func (h *KPIHandler) GenerateRequirementsForKPI(w http.ResponseWriter, r *http.R
 
 	requirements, err := h.kpiService.GenerateRequirementsForExistingKPI(uint(id))
 	if err != nil {
+		// Conflitos de processamento (claim/cooldown) → 409 com a mensagem
+		// PT-BR do serviço (contracts §5, FR-017/FR-013); demais falhas
+		// mantêm o 304 histórico com detalhe no log.
+		if errors.Is(err, service.ErrKPIEmProcessamento) || errors.Is(err, service.ErrCooldownAtivo) {
+			respondWithError(w, http.StatusConflict, err.Error())
+			return
+		}
 		respondWithError(w, http.StatusNotModified, "Erro ao gerar requisitos: "+err.Error())
 		return
 	}
@@ -186,12 +221,12 @@ func respondWithError(w http.ResponseWriter, status int, message string) {
 	respondWithJSON(w, status, map[string]interface{}{
 		"success":   false,
 		"error":     message,
-		"timestamp": time.Now().Format(time.RFC3339),
+		"timestamp": models.FormatDataHoraPTBR(time.Now()),
 	})
 }
 
 func convertToKPIResponse(kpi *models.KPI) *models.KPIResponse {
-	return &models.KPIResponse{
+	resp := &models.KPIResponse{
 		ID:            kpi.ID,
 		Nome:          kpi.Nome,
 		Descricao:     kpi.Descricao,
@@ -199,7 +234,13 @@ func convertToKPIResponse(kpi *models.KPI) *models.KPIResponse {
 		TipoMeta:      kpi.TipoMeta,
 		Periodicidade: kpi.Periodicidade,
 		CreatedAt:     kpi.DataCriacao,
+		Status:        kpi.Status,
 	}
+	// FR-018: motivo em PT-BR exposto apenas quando houver (omitempty).
+	if kpi.UltimoErro != nil {
+		resp.ErroProcessamento = *kpi.UltimoErro
+	}
+	return resp
 }
 
 func convertToMetaResponses(metas []models.Meta) []models.MetaResponse {

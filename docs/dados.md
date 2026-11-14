@@ -1,6 +1,6 @@
 # Dados e persistência
 
-> Projeto **PoC de estudo** — data: 08/11/2026. **Fonte da verdade do
+> Projeto **PoC de estudo** — data: 14/11/2026. **Fonte da verdade do
 > schema**: `scripts/schema.sql` (não alterado por esta documentação).
 
 ## Tabelas do fluxo
@@ -14,7 +14,7 @@ Banco: `restmetas` (MySQL 8.x, `utf8mb4`).
 | `meta` | Metas por KPI (ano/período) | API (`POST /api/v1/kpis`) |
 | `tipo_requisito` | Lookup: 1 = TÉCNICO, 2 = NÃO FUNCIONAL | Seed do DDL (IDs **fixos no código**) |
 | `categoria_nao_funcional` | Lookup por nome para requisitos não funcionais | Seed do DDL (7 categorias) |
-| `requisito_kpi` | Requisitos gerados por KPI | API via Ollama (fluxo assíncrono ou síncrono) |
+| `requisito_kpi` | Requisitos gerados por KPI | Agente em segundo plano (FR-006) ou manualmente via `POST /kpis/{id}/generate-requirements` |
 
 ## Colunas principais
 
@@ -22,17 +22,24 @@ Banco: `restmetas` (MySQL 8.x, `utf8mb4`).
 
 `id` (PK), `nome`, `descricao`, `unidade_medida`.
 
-> Sem registros, a criação de KPI falha: `POST /api/v1/kpis` retorna **304**
-> com `"indicador com ID N não encontrado"`.
+> Sem registros, a criação de KPI falha: `POST /api/v1/kpis` retorna **404**
+> com `"indicador com ID N não encontrado"` (ou **500** com corpo amigável se a
+> transação falhar por outro motivo).
 
 ### kpi
 
 `id` (PK), `indicador_id` (FK → `indicador`, `ON DELETE RESTRICT`), `nome`,
 `descricao`, `tipo_meta`, `periodicidade`, `formula_calculo`,
-`unidade_medida_kpi`, `ativo` (padrão 1), `data_criacao` (padrão `NOW()`).
+`unidade_medida_kpi`, `ativo` (padrão 1), `data_criacao` (padrão `NOW()`),
+`status` (padrão `CRIADO`), `tentativas_falha` (padrão 0), `ultimo_erro`
+(`NULL`), `data_ultima_tentativa` (`NULL`).
 
 - Listagem considera apenas `ativo = TRUE`.
-- Índices: `(ativo, data_criacao)`, `(indicador_id)`.
+- `status` percorre `CRIADO → PROCESSADO` (sucesso) ou `CRIADO → FALHA`
+  (falha de geração), exposto nas consultas (FR-010/FR-015); `tentativas_falha`
+  e `ultimo_erro` alimentam a barreira de cooldown (FR-013).
+- Índices: `(ativo, data_criacao)`, `(indicador_id)`,
+  `idx_kpi_status_tentativa (status, tentativas_falha, data_ultima_tentativa)`.
 
 ### meta
 
@@ -68,24 +75,33 @@ fica `NULL` (o requisito ainda é gravado).
 ### 1. Criação de KPI + metas (`POST /api/v1/kpis`)
 
 1. Início de transação.
-2. `SELECT` do indicador (não encontrado → **rollback** e 304).
-3. `INSERT` em `kpi`.
+2. `SELECT` do indicador (não encontrado → **rollback** e 404).
+3. `INSERT` em `kpi` (nascendo com `status = CRIADO`).
 4. `INSERT` de cada `meta`.
 5. `Commit` apenas após todas as inserções.
 
 **Qualquer falha → rollback total**: nenhum KPI ou meta órfão fica no banco.
 
-### 2. Requisitos gerados (transação separada)
+> A criação **nunca toca no Ollama** (FR-001): os requisitos são gerados depois,
+> pelo agente em segundo plano ou pelo endpoint manual abaixo.
 
-Executada em seguida, após o commit do KPI:
+### 2. Requisitos gerados (transação própria)
 
-1. `INSERT` de cada requisito técnico (`tipo_requisito_id = 1`).
+Executada **depois** da criação — pelo agente em segundo plano (FR-006) ou por
+`POST /kpis/{id}/generate-requirements`:
+
+1. `DELETE` do conjunto anterior do KPI e `INSERT` de cada requisito técnico
+   (`tipo_requisito_id = 1`) na **mesma transação** (FR-016 — substituição
+   atômica).
 2. Para não funcionais: lookup de `categoria_nao_funcional` por nome e `INSERT`
    (`tipo_requisito_id = 2`).
-3. `Commit`; falha → rollback apenas desta transação (o KPI permanece).
+3. `Commit` → `status = PROCESSADO`; falha → rollback apenas desta transação (o
+   KPI permanece) e `status = FALHA` com `tentativas_falha++` e `ultimo_erro`
+   (FR-013 — cooldown de nova tentativa).
 
-> No fluxo **assíncrono**, esta transação roda após a resposta ao chamador —
-> falha aqui gera apenas log. No fluxo **síncrono**, falha aqui retorna 304.
+> No agente, a falha gera apenas log + transição para `FALHA`. No endpoint
+> manual, falha de geração/persistência retorna **304** (corpo vazio; detalhe
+> apenas no log) ou **409** quando o cooldown/claim barra a nova tentativa.
 
 ## Regras de comportamento
 
@@ -94,7 +110,7 @@ Executada em seguida, após o commit do KPI:
 | Senhas/credenciais | Somente variáveis de ambiente (`DB_*`, `OLLAMA_*`); nunca em código ou nesta documentação |
 | Idempotência de seeds | `CREATE DATABASE/TABLE IF NOT EXISTS` — o DDL pode ser reexecutado |
 | Formato de data/hora | Datas documentadas em dd/mm/aaaa; colunas `DATETIME` com `NOW()` |
-| Escopo desta feature | Somente documentação — `scripts/schema.sql` e código **não foram alterados** |
+| Escopo desta documentação | Somente docs — `scripts/schema.sql` e código **não foram alterados** por esta documentação; conteúdo sincronizado com a feature 003 |
 
 ## Divergências encontradas
 
@@ -114,8 +130,8 @@ Não são divergências de artefato; registradas para clareza:
 2. O handler valida apenas os 4 campos obrigatórios do KPI; as tags
    `validate` dos campos de `metas` em `models/models.go` não são aplicadas —
    comportamento real documentado em `docs/endpoints.md`.
-3. **Validação em runtime (08/11/2026)**: respostas **304 chegam com corpo
-   vazio** (Go/HTTP não permite corpo em 304) — os documentos de endpoints
-   foram corrigidos para refletir o código (FR-001/FR-010); o detalhe do erro
-   só existe no log do serviço. Nenhum artefato (código, coleção ou DDL) foi
-   alterado.
+3. **Validação em runtime**: as respostas **304 chegam com corpo vazio**
+   (Go/HTTP não permite corpo em 304) — hoje valem apenas para o endpoint de
+   geração (`POST /kpis/{id}/generate-requirements`); o detalhe do erro só
+   existe no log do serviço. A criação de KPI retorna 404/500 com corpo
+   (FR-003/SC-006); os documentos de endpoints refletem o código.

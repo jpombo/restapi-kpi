@@ -35,13 +35,20 @@ CREATE TABLE kpi (
     unidade_medida_kpi VARCHAR(50)   NULL,
     ativo             TINYINT(1)     NOT NULL DEFAULT 1,
     data_criacao      DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Feature 003: estado de processamento assíncrono (data-model.md §1.1)
+    status            VARCHAR(15)    NOT NULL DEFAULT 'CRIADO',
+    tentativas_falha  INT UNSIGNED   NOT NULL DEFAULT 0,
+    ultimo_erro       TEXT           NULL,
+    data_ultima_tentativa DATETIME   NULL,
     PRIMARY KEY (id),
     CONSTRAINT fk_kpi_indicador
         FOREIGN KEY (indicador_id) REFERENCES indicador (id)
         ON UPDATE CASCADE
         ON DELETE RESTRICT,
     INDEX idx_kpi_ativo_criacao (ativo, data_criacao),
-    INDEX idx_kpi_indicador (indicador_id)
+    INDEX idx_kpi_indicador (indicador_id),
+    -- Sustenta a varredura de elegíveis do agente (research R10/R3)
+    INDEX idx_kpi_status_tentativa (status, tentativas_falha, data_ultima_tentativa)
 ) ENGINE=InnoDB;
 
 -- ----------------------------------------------------------------------------

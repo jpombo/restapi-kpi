@@ -71,7 +71,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "kpis"]
         },
-        "description": "Cria um KPI com suas metas e dispara a geracao de requisitos via Ollama (assincrono).\n\nCampos obrigatorios: nome, indicador_id, tipo_meta, periodicidade.\n\nO POST salva o ID retornado em {{kpiId}} para uso nos proximos requests."
+        "description": "Cria um KPI com suas metas. A geracao de requisitos NAO e disparada aqui (FR-001): o registro nasce com status CRIADO e e processado pelo agente em segundo plano ou pelo endpoint de geracao.\n\nCampos obrigatorios: nome, indicador_id, tipo_meta, periodicidade.\n\nErros: 400 (validacao/JSON), 404 (indicador_id inexistente, mensagem PT-BR), 500 (falha de transacao com mensagem amigavel 'O processo apresentou problemas ao inserir os dados: ...' — FR-003/SC-006).\n\nO POST salva o ID retornado em {{kpiId}} para uso nos proximos requests."
       },
       "event": [
         {
@@ -87,9 +87,29 @@
               "    pm.environment.set('kpiId', String(json.kpi.id));",
               "    console.log('kpiId salvo: ' + json.kpi.id);",
               "});",
-              "pm.test('Metas criadas', () => {",
+              "pm.test('status CRIADO na criação (FR-001) e sem erro_processamento', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.kpi.status).to.be.eql('CRIADO');",
+              "    pm.expect(json.kpi).to.not.have.property('erro_processamento');",
+              "});",
+              "pm.test('created_at em dd/mm/yyyy HH:mm (Constituição VI)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.kpi.created_at).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});",
+              "pm.test('Metas criadas e ecoadas do request (FR-008/SC-006)', () => {",
               "    const json = pm.response.json();",
               "    pm.expect(json.metas.length).to.be.above(0);",
+              "    // request enviava 2 metas: a resposta ecoa as persistidas na mesma tx",
+              "    pm.expect(json.metas.length).to.eql(2);",
+              "    const jan = json.metas.find(m => m.periodo_referencia === '2026-01');",
+              "    pm.expect(jan, 'meta 2026-01 presente').to.not.be.undefined;",
+              "    pm.expect(jan.ano).to.eql(2026);",
+              "    pm.expect(jan.valor_meta_percentual).to.eql(25.5);",
+              "    pm.expect(jan.tipo_meta_realizado).to.eql('MAIOR_MELHOR');",
+              "    const fev = json.metas.find(m => m.periodo_referencia === '2026-02');",
+              "    pm.expect(fev, 'meta 2026-02 presente').to.not.be.undefined;",
+              "    pm.expect(fev.valor_meta_min).to.eql(24.0);",
+              "    pm.expect(fev.valor_meta_max).to.eql(30.0);",
               "});"
             ]
           }
@@ -121,6 +141,21 @@
               "    pm.expect(json).to.have.property('data');",
               "    pm.expect(json).to.have.property('count');",
               "});"
+,
+              "pm.test('itens expõem status; FALHA expõe erro_processamento (FR-010/FR-018)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.count > 0) {",
+              "        json.data.forEach((k) => {",
+              "            pm.expect(k).to.have.property('status');",
+              "            pm.expect(['CRIADO', 'PROCESSADO', 'FALHA']).to.include(k.status);",
+              "            if (k.status === 'FALHA') {",
+              "                pm.expect(k).to.have.property('erro_processamento');",
+              "            } else {",
+              "                pm.expect(k).to.not.have.property('erro_processamento');",
+              "            }",
+              "        });",
+              "    }",
+              "})"
             ]
           }
         }
@@ -151,6 +186,32 @@
               "    pm.expect(json.kpi).to.have.property('id');",
               "    pm.expect(json).to.have.property('metas');",
               "});"
+,
+              "pm.test('kpi.status presente; erro_processamento só com FALHA (FR-015/FR-018)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.kpi).to.have.property('status');",
+              "    pm.expect(['CRIADO', 'PROCESSADO', 'FALHA']).to.include(json.kpi.status);",
+              "    if (json.kpi.status === 'FALHA') {",
+              "        pm.expect(json.kpi).to.have.property('erro_processamento');",
+              "    } else {",
+              "        pm.expect(json.kpi).to.not.have.property('erro_processamento');",
+              "    }",
+              "})",
+              "pm.test('created_at em dd/mm/yyyy HH:mm (Constituição VI)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.kpi.created_at).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});",
+              "pm.test('requisitos_gerados por ID conforme status (SC-009)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.kpi.status === 'PROCESSADO') {",
+              "        pm.expect(json).to.have.property('requisitos_gerados');",
+              "        pm.expect(json.requisitos_gerados.requisitos_tecnicos.length).to.be.above(0);",
+              "        pm.expect(json.requisitos_gerados.kpi_analisado.id).to.eql(json.kpi.id);",
+              "    } else if (json.kpi.status === 'CRIADO') {",
+              "        pm.expect(json).to.not.have.property('requisitos_gerados');",
+              "    }",
+              "    // FALHA: sem assercao — conjunto vigente depende do historico",
+              "});"
             ]
           }
         }
@@ -174,12 +235,24 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test('Status 200', () => pm.response.to.have.status(200));",
-              "pm.test('Requisitos retornados', () => {",
-              "    const json = pm.response.json();",
-              "    pm.expect(json.success).to.be.true;",
-              "    pm.expect(json).to.have.property('requisitos');",
-              "    pm.expect(json).to.have.property('kpi_id');",
+              "pm.test('Resposta dentro do contrato §5 (200/409/304)', () => {",
+              "    if (pm.response.code === 409) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.error).to.match(/Já há um processamento em andamento para este KPI|Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}/);",
+              "    } else if (pm.response.code === 304) {",
+              "        // falha de servico (Ollama fora/timeout): corpo vazio; detalhe so no log (§5)",
+              "        pm.expect(pm.response.text()).to.eql('');",
+              "    } else {",
+              "        pm.expect(pm.response.code).to.equal(200);",
+              "    }",
+              "});",
+              "pm.test('Requisitos retornados (200)', () => {",
+              "    if (pm.response.code === 200) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.success).to.be.true;",
+              "        pm.expect(json).to.have.property('requisitos');",
+              "        pm.expect(json).to.have.property('kpi_id');",
+              "    }",
               "});"
             ]
           }
