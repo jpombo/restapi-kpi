@@ -32,13 +32,7 @@ func validCreateRequest() *models.CreateKPIRequest {
 		IndicadorID:   1,
 		TipoMeta:      "MAIOR",
 		Periodicidade: "MENSAL",
-		Metas: []models.MetaRequest{
-			{
-				Ano:               2026,
-				PeriodoReferencia: "2026-01",
-				TipoMetaRealizado: "REAL",
-			},
-		},
+		Objetivo:      "Reduzir falhas de entrega",
 	}
 }
 
@@ -49,18 +43,23 @@ func indicadorRows() *sqlmock.Rows {
 
 func kpiWithIndicadorRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
-		"id", "indicador_id", "nome", "descricao", "tipo_meta", "periodicidade",
-		"formula_calculo", "unidade_medida_kpi", "ativo", "data_criacao",
-		"status", "tentativas_falha", "ultimo_erro", "data_ultima_tentativa",
+		"id", "indicador_id", "nome", "descricao", "objetivo", "ativo",
+		"data_criacao", "status", "tentativas_falha", "ultimo_erro",
+		"data_ultima_tentativa",
 		"i_id", "i_nome", "i_descricao", "i_unidade",
-	}).AddRow(10, 1, "KPI Teste", nil, "MAIOR", "MENSAL", nil, nil, true, time.Now(),
+	}).AddRow(10, 1, "KPI Teste", nil, "Reduzir falhas de entrega", true, time.Now(),
 		"CRIADO", 0, nil, nil,
 		1, "Indicador X", nil, nil)
 }
 
 // reqsJSON é uma resposta válida do Ollama com 1 requisito técnico e
 // 1 não funcional (usada nos testes de geração e persistência).
-const reqsJSON = `{"kpi_analisado":{"id":10,"nome":"KPI Teste","tipo_meta":"MAIOR","periodicidade":"MENSAL"},"requisitos_tecnicos":[{"codigo":"REQ-001","titulo":"Titulo","descricao":"Descricao","prioridade":"ALTA","complexidade_estimada":"MEDIA"}],"requisitos_nao_funcionais":[{"codigo":"REQ-002","titulo":"Titulo 2","descricao":"Descricao 2","categoria":"SEGURANCA","prioridade":"MEDIA","complexidade_estimada":"BAIXA"}],"metas_sugeridas":[],"criterios_aceitacao":[]}`
+// `kpi_analisado` foi removido do shape (FR-016/T039).
+const reqsJSON = `{"requisitos_tecnicos":[{"codigo":"REQ-001","titulo":"Titulo","descricao":"Descricao","prioridade":"ALTA","complexidade_estimada":"MEDIA"}],"requisitos_nao_funcionais":[{"codigo":"REQ-002","titulo":"Titulo 2","descricao":"Descricao 2","categoria":"SEGURANCA","prioridade":"MEDIA","complexidade_estimada":"BAIXA"}],"metas_sugeridas":[],"criterios_aceitacao":[]}`
+
+// metasJSON é uma resposta válida do Ollama para a etapa de metas com
+// 1 meta (FR-006; shape exigido pelo parseMetasResponse — T020).
+const metasJSON = `{"metas_sugeridas":[{"ano":2026,"periodo_referencia":"2026-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"Reduzir falhas"}]}`
 
 // ---------------------------------------------------------------------------
 // T007 — Regras de negócio da transação de criação (RN-01..RN-06)
@@ -72,35 +71,18 @@ func TestCreateKPI_Success(t *testing.T) {
 	gen := newFakeGenerator("", errors.New("gerador indisponível"))
 	svc := NewKPIService(db, gen)
 
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-	mock.ExpectCommit()
+	// KPI + 2 trabalhos na MESMA transação (FR-004/FR-005; T014).
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
 
 	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest())
 	if err != nil {
 		t.Fatalf("esperava sucesso, obteve erro: %v", err)
 	}
-	if !resp.Success {
-		t.Errorf("esperava success=true, obteve false")
+	if resp.ID != 10 {
+		t.Errorf("esperava ID 10, obteve %+v", resp)
 	}
-	if resp.Message != "KPI e metas criados com sucesso" {
-		t.Errorf("mensagem inesperada: %q", resp.Message)
-	}
-	if resp.KPI == nil || resp.KPI.ID != 10 {
-		t.Errorf("esperava KPI com ID 10, obteve %+v", resp.KPI)
-	}
-	if resp.KPI.IndicadorID != 1 || resp.KPI.Nome != "KPI Teste" {
-		t.Errorf("campos do KPI divergentes: %+v", resp.KPI)
-	}
-	if len(resp.Metas) != 1 {
-		t.Fatalf("esperava 1 meta, obteve %d", len(resp.Metas))
-	}
-	if resp.Metas[0].Ano != 2026 || resp.Metas[0].PeriodoReferencia == nil ||
-		*resp.Metas[0].PeriodoReferencia != "2026-01" {
-		t.Errorf("meta divergente: %+v", resp.Metas[0])
+	if resp.Nome != "KPI Teste" {
+		t.Errorf("nome divergente: %q", resp.Nome)
 	}
 	// FR-001: a criação nunca aciona o gerador de IA.
 	select {
@@ -108,8 +90,8 @@ func TestCreateKPI_Success(t *testing.T) {
 		t.Error("gerador não deveria ser chamado na criação (FR-001)")
 	default:
 	}
-	if resp.KPI.Status != "CRIADO" {
-		t.Errorf("esperava status CRIADO, obteve %q", resp.KPI.Status)
+	if resp.Status != models.StatusCriado {
+		t.Errorf("esperava status CRIADO, obteve %q (FR-001)", resp.Status)
 	}
 }
 
@@ -163,70 +145,7 @@ func TestCreateKPI_FalhaInsertKPI_Rollback(t *testing.T) {
 	}
 }
 
-func TestCreateKPI_FalhaInsertMeta_Rollback(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := NewKPIService(db, newFakeGenerator("", nil))
-
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnError(errors.New("coluna desconhecida"))
-	// BL-0001 (corrigido): o `err` da transação recebe a falha do insert e o
-	// defer executa o rollback total antes de retornar.
-	mock.ExpectRollback()
-
-	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest())
-	if err == nil {
-		t.Fatal("esperava erro na falha do insert da meta")
-	}
-	if !strings.Contains(err.Error(), "erro ao inserir meta") {
-		t.Errorf("mensagem de erro inesperada: %v", err)
-	}
-	if resp != nil {
-		t.Errorf("esperava resposta nil, obteve %+v", resp)
-	}
-}
-
 // BL-0002 (corrigido): cada meta da resposta reflete o próprio período.
-func TestCreateKPI_MultiplasMetas_PeriodosIndependentes(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador indisponível")))
-
-	req := validCreateRequest()
-	req.Metas = []models.MetaRequest{
-		{Ano: 2026, PeriodoReferencia: "2026-01", TipoMetaRealizado: "REAL"},
-		{Ano: 2026, PeriodoReferencia: "2026-07", TipoMetaRealizado: "REAL"},
-		{Ano: 2027, PeriodoReferencia: "2027-01", TipoMetaRealizado: "REAL"},
-	}
-
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	for range req.Metas {
-		mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-	}
-	mock.ExpectCommit()
-
-	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(req)
-	if err != nil {
-		t.Fatalf("esperava sucesso com 3 metas, obteve erro: %v", err)
-	}
-	if len(resp.Metas) != len(req.Metas) {
-		t.Fatalf("esperava %d metas, obteve %d", len(req.Metas), len(resp.Metas))
-	}
-	for i, m := range resp.Metas {
-		if m.PeriodoReferencia == nil {
-			t.Fatalf("meta %d com periodo_referencia nil", i)
-		}
-		if *m.PeriodoReferencia != req.Metas[i].PeriodoReferencia {
-			t.Errorf("meta %d: periodo divergente, esperado %q, obteve %q",
-				i, req.Metas[i].PeriodoReferencia, *m.PeriodoReferencia)
-		}
-	}
-}
-
 func TestCreateKPI_FalhaCommit(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, newFakeGenerator("", nil))
@@ -235,7 +154,11 @@ func TestCreateKPI_FalhaCommit(t *testing.T) {
 	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
+	// Os 2 trabalhos entram na mesma transação antes do commit (R17).
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WillReturnResult(sqlmock.NewResult(2, 1))
 	// RN-03: falha no commit propaga erro
 	// (database/sql marca a tx como fechada após a tentativa de commit;
 	// o rollback deferido vira ErrTxDone e não chega ao driver — sem ExpectRollback)
@@ -261,15 +184,11 @@ func TestCreateKPI_NaoBloqueiaPorOllama(t *testing.T) {
 	svc := NewKPIService(db, gen)
 	t.Cleanup(gen.releaseGenerator)
 
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-	mock.ExpectCommit()
+	// KPI + 2 trabalhos na mesma transação (a criação não espera o Ollama).
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
 
 	type result struct {
-		resp *models.CompleteKPIResponse
+		resp *models.CreateKPIResponse
 		err  error
 	}
 	done := make(chan result, 1)
@@ -283,7 +202,7 @@ func TestCreateKPI_NaoBloqueiaPorOllama(t *testing.T) {
 		if r.err != nil {
 			t.Fatalf("esperava sucesso sem esperar o Ollama, obteve erro: %v", r.err)
 		}
-		if r.resp == nil || !r.resp.Success {
+		if r.resp == nil || r.resp.ID != 10 {
 			t.Fatalf("resposta de sucesso esperada, obteve %+v", r.resp)
 		}
 	case <-time.After(2 * time.Second):
@@ -303,21 +222,16 @@ func TestCreateKPI_SemMetas(t *testing.T) {
 	svc := NewKPIService(db, newFakeGenerator("", errors.New("ok")))
 
 	req := validCreateRequest()
-	req.Metas = nil
 
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	// sem ExpectExec de meta
-	mock.ExpectCommit()
+	// A criação não grava `meta` (FR-001): apenas KPI + 2 trabalhos.
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
 
 	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(req)
 	if err != nil {
 		t.Fatalf("esperava sucesso sem metas, obteve erro: %v", err)
 	}
-	if len(resp.Metas) != 0 {
-		t.Errorf("esperava 0 metas, obteve %d", len(resp.Metas))
+	if resp.Status != models.StatusCriado {
+		t.Errorf("esperava status CRIADO na criação, obteve %q", resp.Status)
 	}
 }
 
@@ -326,31 +240,19 @@ func TestCreateKPI_OpcionaisNulos(t *testing.T) {
 	svc := NewKPIService(db, newFakeGenerator("", errors.New("ok")))
 
 	req := validCreateRequest()
-	// Descricao, FormulaCalculo e UnidadeMedidaKPI permanecem nil;
-	// meta sem valores numéricos/percentuais/observação
-	req.Metas[0].ValorMetaNumerica = nil
-	req.Metas[0].ValorMetaPercentual = nil
-	req.Metas[0].Observacao = nil
+	// Descricao permanece nula (campo opcional da criação)
 
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-	mock.ExpectCommit()
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
 
 	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(req)
 	if err != nil {
 		t.Fatalf("esperava sucesso com opcionais nulos, obteve erro: %v", err)
 	}
-	if !resp.Success {
-		t.Errorf("esperava success=true")
+	if resp.Descricao != nil {
+		t.Errorf("esperava descricao nil, obteve %v", *resp.Descricao)
 	}
-	if resp.KPI.Descricao != nil {
-		t.Errorf("esperava descricao nil, obteve %v", *resp.KPI.Descricao)
-	}
-	if resp.Metas[0].ValorMetaNumerica != nil {
-		t.Errorf("esperava valor_meta_numerica nil")
+	if resp.ID != 10 {
+		t.Errorf("esperava ID 10, obteve %+v", resp)
 	}
 }
 
@@ -358,24 +260,16 @@ func TestCreateKPI_FalhaRelectIndicador_Sucesso(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, newFakeGenerator("", errors.New("ok")))
 
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-	mock.ExpectCommit()
 	// FR-001: sem relect de indicador — a criação não consulta mais o
 	// indicador após o commit (o caminho antigo de geração foi removido).
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
 
 	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest())
 	if err != nil {
 		t.Fatalf("esperava sucesso, obteve erro: %v", err)
 	}
-	if !resp.Success {
-		t.Errorf("esperava success=true")
-	}
-	if resp.KPI == nil || resp.KPI.ID != 10 || resp.KPI.Status != "CRIADO" {
-		t.Errorf("KPI deveria ser retornado em CRIADO: %+v", resp.KPI)
+	if resp == nil || resp.ID != 10 || resp.Status != models.StatusCriado {
+		t.Errorf("KPI deveria ser retornado em CRIADO: %+v", resp)
 	}
 }
 
@@ -385,14 +279,14 @@ func TestCreateKPI_FalhaRelectIndicador_Sucesso(t *testing.T) {
 
 func TestParseRequirementsResponse_ExtraidoDeTexto(t *testing.T) {
 	svc := &KPIService{}
-	body := "Texto antes {\"kpi_analisado\":{\"id\":1,\"nome\":\"N\",\"tipo_meta\":\"T\",\"periodicidade\":\"P\"},\"requisitos_tecnicos\":[],\"requisitos_nao_funcionais\":[],\"metas_sugeridas\":[],\"criterios_aceitacao\":[]} texto depois"
+	body := "Texto antes {\"requisitos_tecnicos\":[{\"codigo\":\"REQ-001\",\"titulo\":\"T\",\"descricao\":\"D\",\"prioridade\":\"ALTA\",\"complexidade_estimada\":\"MEDIA\"}],\"requisitos_nao_funcionais\":[],\"metas_sugeridas\":[],\"criterios_aceitacao\":[]} texto depois"
 
 	reqs, err := svc.parseRequirementsResponse(body)
 	if err != nil {
 		t.Fatalf("esperava extrair JSON do texto, obteve erro: %v", err)
 	}
-	if reqs.KPIAnalisado.ID != 1 || reqs.KPIAnalisado.Nome != "N" {
-		t.Errorf("JSON extraído divergente: %+v", reqs.KPIAnalisado)
+	if len(reqs.RequisitosTecnicos) != 1 || reqs.RequisitosTecnicos[0].Codigo != "REQ-001" {
+		t.Errorf("JSON extraído divergente: %+v", reqs.RequisitosTecnicos)
 	}
 }
 
@@ -418,200 +312,6 @@ func TestParseRequirementsResponse_Invalido(t *testing.T) {
 	}
 }
 
-func TestGenerateForExisting_Success(t *testing.T) {
-	db, mock := newMockDB(t)
-	gen := newFakeGenerator(reqsJSON, nil)
-	svc := NewKPIService(db, gen)
-
-	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
-	// FR-016: substituição do conjunto + transição de status em um tx só
-	expectTransicaoSucesso(mock)
-
-	reqs, err := svc.GenerateRequirementsForExistingKPI(10)
-	if err != nil {
-		t.Fatalf("esperava sucesso, obteve erro: %v", err)
-	}
-	if len(reqs.RequisitosTecnicos) != 1 || reqs.RequisitosTecnicos[0].Codigo != "REQ-001" {
-		t.Errorf("requisitos técnicos divergentes: %+v", reqs.RequisitosTecnicos)
-	}
-	if len(reqs.RequisitosNaoFuncionais) != 1 {
-		t.Errorf("esperava 1 requisito não funcional, obteve %d", len(reqs.RequisitosNaoFuncionais))
-	}
-}
-
-func TestGenerateForExisting_KPINaoEncontrado(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := NewKPIService(db, newFakeGenerator(reqsJSON, nil))
-
-	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnError(sql.ErrNoRows)
-
-	_, err := svc.GenerateRequirementsForExistingKPI(999)
-	if err == nil {
-		t.Fatal("esperava erro para KPI inexistente")
-	}
-	if !strings.Contains(err.Error(), "KPI não encontrado") {
-		t.Errorf("mensagem de erro inesperada: %v", err)
-	}
-}
-
-func TestGenerateForExisting_FalhaGeracao(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := NewKPIService(db, newFakeGenerator("", errors.New("ollama fora do ar")))
-
-	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
-	// FR-006/FR-018: a falha transiciona para FALHA na mesma transação
-	expectTransicaoFalha(mock)
-
-	_, err := svc.GenerateRequirementsForExistingKPI(10)
-	if err == nil {
-		t.Fatal("esperava erro quando o gerador falha")
-	}
-	if !strings.Contains(err.Error(), "erro ao chamar Ollama") {
-		t.Errorf("mensagem de erro inesperada: %v", err)
-	}
-}
-
-func TestGenerateForExisting_FalhaSave(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := NewKPIService(db, newFakeGenerator(reqsJSON, nil))
-
-	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
-	mock.ExpectBegin()
-	mock.ExpectExec("DELETE FROM requisito_kpi WHERE kpi_id = \\?").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnError(errors.New("constraint"))
-	mock.ExpectRollback()
-
-	_, err := svc.GenerateRequirementsForExistingKPI(10)
-	if err == nil {
-		t.Fatal("esperava erro quando a persistência falha")
-	}
-	if !strings.Contains(err.Error(), "erro ao salvar requisitos") {
-		t.Errorf("mensagem de erro inesperada: %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// T009 — Persistência de requisitos (RN-08, RN-09)
-// ---------------------------------------------------------------------------
-
-func TestSaveGeneratedRequirements_Success(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := &KPIService{db: db}
-
-	reqs, err := svc.parseRequirementsResponse(reqsJSON)
-	if err != nil {
-		t.Fatalf("setup inválido: %v", err)
-	}
-
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(2, 1))
-	mock.ExpectCommit()
-	// sem ExpectRollback pós-commit (ErrTxDone no driver)
-
-	tx, err := db.Conn.Begin()
-	if err != nil {
-		t.Fatalf("falha ao iniciar tx: %v", err)
-	}
-	if err := svc.saveGeneratedRequirements(tx, 10, reqs); err != nil {
-		t.Fatalf("esperava sucesso, obteve erro: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("falha ao commitar: %v", err)
-	}
-}
-
-func TestSaveGeneratedRequirements_FalhaExec(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := &KPIService{db: db}
-
-	reqs, err := svc.parseRequirementsResponse(reqsJSON)
-	if err != nil {
-		t.Fatalf("setup inválido: %v", err)
-	}
-
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnError(errors.New("coluna inválida"))
-	mock.ExpectRollback()
-
-	tx, err := db.Conn.Begin()
-	if err != nil {
-		t.Fatalf("falha ao iniciar tx: %v", err)
-	}
-	err = svc.saveGeneratedRequirements(tx, 10, reqs)
-	if err == nil {
-		t.Fatal("esperava erro na falha do insert")
-	}
-	_ = tx.Rollback() // falhou antes do commit — rollback pós-erro
-	// RN-08: erro identifica o requisito pelo código
-	if !strings.Contains(err.Error(), "REQ-001") {
-		t.Errorf("erro deveria citar o código do requisito: %v", err)
-	}
-}
-
-func TestSaveGeneratedRequirements_CategoriaAusente(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := &KPIService{db: db}
-
-	reqs, err := svc.parseRequirementsResponse(reqsJSON)
-	if err != nil {
-		t.Fatalf("setup inválido: %v", err)
-	}
-
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(1, 1))
-	// RN-09: categoria inexistente → categoria_nao_funcional_id nulo, grava mesmo assim
-	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
-		WillReturnError(sql.ErrNoRows)
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(2, 1))
-	mock.ExpectCommit()
-	// sem ExpectRollback pós-commit (ErrTxDone no driver)
-
-	// A transação é de quem chama (FR-016): o helper só insere nela.
-	tx, err := db.Conn.Begin()
-	if err != nil {
-		t.Fatalf("falha ao iniciar tx: %v", err)
-	}
-	if err := svc.saveGeneratedRequirements(tx, 10, reqs); err != nil {
-		t.Fatalf("esperava sucesso com categoria ausente, obteve erro: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("falha ao commitar: %v", err)
-	}
-}
-
-func TestSaveGeneratedRequirements_FalhaCategoria(t *testing.T) {
-	db, mock := newMockDB(t)
-	svc := &KPIService{db: db}
-
-	reqs, err := svc.parseRequirementsResponse(reqsJSON)
-	if err != nil {
-		t.Fatalf("setup inválido: %v", err)
-	}
-
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
-		WillReturnError(errors.New("conexão perdida"))
-	mock.ExpectRollback()
-
-	tx, err := db.Conn.Begin()
-	if err != nil {
-		t.Fatalf("falha ao iniciar tx: %v", err)
-	}
-	err = svc.saveGeneratedRequirements(tx, 10, reqs)
-	if err == nil {
-		t.Fatal("esperava erro na falha da busca de categoria")
-	}
-	if !strings.Contains(err.Error(), "erro ao buscar categoria") {
-		t.Errorf("mensagem de erro inesperada: %v", err)
-	}
-	_ = tx.Rollback() // falhou antes do commit — rollback pós-erro
-}
-
 // ---------------------------------------------------------------------------
 // T010 — Consultas de leitura (RN-10, RN-12)
 // ---------------------------------------------------------------------------
@@ -621,9 +321,9 @@ func TestGetAllKPIs_Success(t *testing.T) {
 	svc := &KPIService{db: db}
 
 	mock.ExpectQuery("WHERE ativo = TRUE").WillReturnRows(
-		sqlmock.NewRows([]string{"id", "nome", "descricao", "indicador_id", "tipo_meta", "periodicidade", "data_criacao", "status", "ultimo_erro"}).
-			AddRow(2, "KPI B", nil, 1, "MAIOR", "MENSAL", time.Now(), "CRIADO", nil).
-			AddRow(1, "KPI A", nil, 1, "MENOR", "ANUAL", time.Now(), "FALHA", "Falha ao gerar requisitos: timeout"),
+		sqlmock.NewRows([]string{"id", "nome", "descricao", "objetivo", "indicador_id", "data_criacao", "status", "ultimo_erro"}).
+			AddRow(2, "KPI B", nil, "Reduzir atrasos", 1, time.Now(), "CRIADO", nil).
+			AddRow(1, "KPI A", nil, "Aumentar satisfação", 1, time.Now(), "Falha Requisitos", "Falha ao gerar requisitos: timeout"),
 	)
 
 	kpis, err := svc.GetAllKPIs()
@@ -636,6 +336,10 @@ func TestGetAllKPIs_Success(t *testing.T) {
 	}
 	if kpis[0].Nome != "KPI B" || kpis[1].Nome != "KPI A" {
 		t.Errorf("ordem dos KPIs divergente: %+v", kpis)
+	}
+	// FR-018/T040: o objetivo acompanha cada item da lista.
+	if kpis[0].Objetivo != "Reduzir atrasos" || kpis[1].Objetivo != "Aumentar satisfação" {
+		t.Errorf("objetivo divergente na lista: %+v", kpis)
 	}
 }
 
@@ -657,9 +361,9 @@ func TestGetAllKPIs_FalhaIteracao(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := &KPIService{db: db}
 
-	rows := sqlmock.NewRows([]string{"id", "nome", "descricao", "indicador_id", "tipo_meta", "periodicidade", "data_criacao", "status", "ultimo_erro"}).
-		AddRow(2, "KPI B", nil, 1, "MAIOR", "MENSAL", time.Now(), "CRIADO", nil).
-		AddRow(1, "KPI A", nil, 1, "MENOR", "ANUAL", time.Now(), "FALHA", "Falha ao gerar requisitos: timeout")
+	rows := sqlmock.NewRows([]string{"id", "nome", "descricao", "objetivo", "indicador_id", "data_criacao", "status", "ultimo_erro"}).
+		AddRow(2, "KPI B", nil, "Reduzir atrasos", 1, time.Now(), "CRIADO", nil).
+		AddRow(1, "KPI A", nil, "Aumentar satisfação", 1, time.Now(), "Falha Requisitos", "Falha ao gerar requisitos: timeout")
 	rows.RowError(1, errors.New("conexão perdida no meio do resultset"))
 	mock.ExpectQuery("WHERE ativo = TRUE").WillReturnRows(rows)
 
@@ -678,10 +382,10 @@ func TestGetKPIWithMetas_Success(t *testing.T) {
 
 	mock.ExpectQuery("WHERE id = \\? AND ativo = TRUE").WillReturnRows(
 		sqlmock.NewRows([]string{
-			"id", "indicador_id", "nome", "descricao", "tipo_meta", "periodicidade",
-			"formula_calculo", "unidade_medida_kpi", "ativo", "data_criacao",
-			"status", "tentativas_falha", "ultimo_erro", "data_ultima_tentativa",
-		}).AddRow(10, 1, "KPI Teste", nil, "MAIOR", "MENSAL", nil, nil, true, time.Now(),
+			"id", "indicador_id", "nome", "descricao", "objetivo", "ativo",
+			"data_criacao", "status", "tentativas_falha", "ultimo_erro",
+			"data_ultima_tentativa",
+		}).AddRow(10, 1, "KPI Teste", nil, "Reduzir falhas", true, time.Now(),
 			"CRIADO", 0, nil, nil),
 	)
 	mock.ExpectQuery("FROM meta").WillReturnRows(
@@ -716,48 +420,6 @@ func TestGetKPIWithMetas_NaoEncontrado(t *testing.T) {
 	}
 }
 
-func TestConvertToMetaResponses(t *testing.T) {
-	periodo := "2026-01"
-	num := 42.5
-	pct := 10.0
-	min := 1.0
-	max := 50.0
-	obs := "observação"
-
-	metas := []models.Meta{
-		{
-			ID: 1, KPIID: 10, Ano: 2026,
-			PeriodoReferencia:   &periodo,
-			ValorMetaNumerica:   &num,
-			ValorMetaPercentual: &pct,
-			ValorMetaMin:        &min,
-			ValorMetaMax:        &max,
-			TipoMetaRealizado:   "REAL",
-			Observacao:          &obs,
-		},
-		{ID: 2, KPIID: 10, Ano: 2027, TipoMetaRealizado: "META"},
-	}
-
-	responses := convertToMetaResponses(metas)
-	if len(responses) != 2 {
-		t.Fatalf("esperava 2 respostas, obteve %d", len(responses))
-	}
-	if responses[0].ID != 1 || responses[0].PeriodoReferencia == nil ||
-		*responses[0].PeriodoReferencia != "2026-01" {
-		t.Errorf("primeira resposta divergente: %+v", responses[0])
-	}
-	if responses[0].ValorMetaNumerica == nil || *responses[0].ValorMetaNumerica != 42.5 {
-		t.Errorf("valor numérico divergente: %+v", responses[0])
-	}
-	// RN-12: campos nulos preservados como nil
-	if responses[1].PeriodoReferencia != nil || responses[1].ValorMetaNumerica != nil {
-		t.Errorf("campos opcionais deveriam ser nil: %+v", responses[1])
-	}
-	if responses[1].TipoMetaRealizado != "META" {
-		t.Errorf("tipo_meta_realizado divergente: %+v", responses[1])
-	}
-}
-
 // Garante que a resposta do fake serializa como esperado nos testes de handler.
 func TestReqsJSONValido(t *testing.T) {
 	var reqs models.GeneratedRequirements
@@ -779,16 +441,16 @@ func (g *explodeGenerator) GenerateRequirements(context.Context, string) (string
 	return "", errors.New("não deveria ser chamado")
 }
 
+func (g *explodeGenerator) GenerateGoals(context.Context, string) (string, error) {
+	g.t.Error("gerador de metas não deveria ser chamado durante a criação de KPI (FR-001)")
+	return "", errors.New("não deveria ser chamado")
+}
+
 func TestCreateKPI_NuncaInvocaGerador_RetornaStatusCriado(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, &explodeGenerator{t: t})
 
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-	mock.ExpectCommit()
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
 
 	inicio := time.Now()
 	resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest())
@@ -802,85 +464,12 @@ func TestCreateKPI_NuncaInvocaGerador_RetornaStatusCriado(t *testing.T) {
 		t.Errorf("criação demorou %v — deveria responder em menos de 2 s (SC-001)", decorrido)
 	}
 	// FR-001: registro nasce em CRIADO; SC-002: sem interação com o Ollama.
-	if resp.KPI == nil {
-		t.Fatal("esperava KPI na resposta")
+	if resp == nil {
+		t.Fatal("esperava resposta na criação")
 	}
-	if resp.KPI.Status != "CRIADO" {
-		t.Errorf("esperava status CRIADO na criação, obteve %q (FR-001)", resp.KPI.Status)
+	if resp.Status != models.StatusCriado {
+		t.Errorf("esperava status CRIADO na criação, obteve %q (FR-001)", resp.Status)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// T037 — Atomicidade KPI+METAS numa única transação (FR-003, FR-008,
-// SC-006/SC-007): commit conjunto ou rollback total (zero linhas) — sem
-// acoplamento com IA e com propagação de erro em PT-BR.
-// ---------------------------------------------------------------------------
-
-func TestCreateKPI_TransacaoUnica_KPIMetasAtomicas(t *testing.T) {
-	t.Run("sucesso: KPI e todas as metas commitam na mesma transação sem tocar no gerador", func(t *testing.T) {
-		db, mock := newMockDB(t)
-		svc := NewKPIService(db, &explodeGenerator{t: t}) // FR-001: IA proibida
-
-		req := validCreateRequest()
-		req.Metas = []models.MetaRequest{
-			{Ano: 2026, PeriodoReferencia: "2026-01", TipoMetaRealizado: "REAL"},
-			{Ano: 2026, PeriodoReferencia: "2026-07", TipoMetaRealizado: "REAL"},
-			{Ano: 2027, PeriodoReferencia: "2027-01", TipoMetaRealizado: "REAL"},
-		}
-
-		// Uma única transação cobre validação + KPI + as 3 metas.
-		mock.ExpectBegin()
-		mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-		mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-		for range req.Metas {
-			mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-		}
-		mock.ExpectCommit() // único commit — SC-006
-
-		resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(req)
-		if err != nil {
-			t.Fatalf("esperava sucesso, obteve: %v", err)
-		}
-		if resp == nil || len(resp.Metas) != 3 {
-			t.Fatalf("esperava resposta com 3 metas, obteve %+v", resp)
-		}
-		// ExpectationsWereMet no cleanup do newMockDB prova que não houve
-		// Begin/Commit extras (nada fora da transação única).
-	})
-
-	t.Run("erro no meio da transação: reverte KPI e metas (zero linhas) e propaga PT-BR", func(t *testing.T) {
-		db, mock := newMockDB(t)
-		svc := NewKPIService(db, &explodeGenerator{t: t})
-
-		req := validCreateRequest()
-		req.Metas = []models.MetaRequest{
-			{Ano: 2026, PeriodoReferencia: "2026-01", TipoMetaRealizado: "REAL"},
-			{Ano: 2026, PeriodoReferencia: "2026-07", TipoMetaRealizado: "REAL"},
-		}
-
-		mock.ExpectBegin()
-		mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-		mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
-		mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
-		// 2ª meta falha no meio do caminho: KPI e 1ª meta já escritas na tx.
-		mock.ExpectExec("INSERT INTO meta").WillReturnError(errors.New("constraint FK"))
-		mock.ExpectRollback() // rollback total — SC-007 (zero linhas efetivadas)
-
-		resp, err := svc.CreateKPIWithMetasAndGenerateRequirements(req)
-		if err == nil {
-			t.Fatal("esperava erro propagado quando a 2ª meta falha")
-		}
-		if !strings.Contains(err.Error(), "erro ao inserir meta") {
-			t.Errorf("erro deveria ser PT-BR e identificar a falha da meta: %v", err)
-		}
-		if resp != nil {
-			t.Errorf("com rollback não pode haver resposta de sucesso, obteve %+v", resp)
-		}
-		// ExpectationsWereMet: se o código fizesse Commit após a falha,
-		// o mock falharia (não há ExpectCommit registrado).
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -956,6 +545,40 @@ func TestGetRequisitosByKPI_SemRequisitos_RetornaNil(t *testing.T) {
 	}
 }
 
+// T038 — FR-016: o conjunto retornado para as consultas não pode carregar
+// nenhum resíduo de `kpi_analisado` (redundante com o objeto `kpi`).
+func TestGetRequisitosByKPI_SemResiduoKPIAnalisado(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("não usado")))
+
+	mock.ExpectQuery(`(?s)FROM requisito_kpi.*LEFT JOIN categoria_nao_funcional`).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"tipo_requisito_id", "codigo", "titulo", "descricao",
+			"categoria", "prioridade", "complexidade_estimada",
+		}).
+			AddRow(1, "REQ-001", "Titulo T", "Descricao T", nil, "ALTA", "MEDIA"))
+
+	reqs, err := svc.GetRequisitosByKPI(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if reqs == nil {
+		t.Fatal("esperava conjunto de requisitos, obteve nil")
+	}
+
+	out, err := json.Marshal(reqs)
+	if err != nil {
+		t.Fatalf("marshal falhou: %v", err)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("reparse falhou: %v", err)
+	}
+	if _, ok := payload["kpi_analisado"]; ok {
+		t.Errorf("kpi_analisado não deveria aparecer no conjunto (FR-016): %s", out)
+	}
+}
+
 func TestGetRequisitosByKPI_FalhaQuery(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, newFakeGenerator("", errors.New("não usado")))
@@ -964,5 +587,766 @@ func TestGetRequisitosByKPI_FalhaQuery(t *testing.T) {
 
 	if _, err := svc.GetRequisitosByKPI(10); err == nil {
 		t.Fatal("esperava erro na falha da query")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T014 — US1: criação enfileira os 2 trabalhos na MESMA transação
+// (FR-004/FR-005/FR-007, SC-001; research R17)
+// ---------------------------------------------------------------------------
+
+// expectCriacaoEnfileirandoDoisTrabalhos enfileira as expectativas da criação
+// assíncrona: Begin → indicador → INSERT kpi → 2× INSERT trabalho_geracao
+// (META com snapshot; REQUISITO sem quantidades) → Commit único. Não há
+// ExpectExec de `meta`: a criação não grava metas (FR-001).
+func expectCriacaoEnfileirandoDoisTrabalhos(mock sqlmock.Sqlmock) {
+	objetivo := "Reduzir falhas de entrega"
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM indicador WHERE id = \\?").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectExec("INSERT INTO kpi").WillReturnResult(sqlmock.NewResult(10, 1))
+	// META: snapshot de objetivo/tipo_meta/periodicidade, origem AUTOMATICA,
+	// reset false, status PENDENTE (FR-007).
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoMeta, models.TrabalhoOrigemAutomatica,
+			false, objetivo, "MAIOR", "MENSAL", nil, nil,
+			models.TrabalhoPendente, uint(0), nil, nil).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	// REQUISITO: sem quantidades (tecnico/naotecnico nil) e sem snapshot.
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoRequisito, models.TrabalhoOrigemAutomatica,
+			false, nil, nil, nil, nil, nil,
+			models.TrabalhoPendente, uint(0), nil, nil).
+		WillReturnResult(sqlmock.NewResult(2, 1))
+	mock.ExpectCommit()
+}
+
+func TestCreateKPI_EnfileiraDoisTrabalhosNaMesmaTransacao(t *testing.T) {
+	db, mock := newMockDB(t)
+	// FR-001: o gerador jamais é invocado na criação.
+	svc := NewKPIService(db, &explodeGenerator{t: t})
+
+	aviso := make(chan struct{}, 1)
+	svc.SetNotificador(aviso)
+
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
+
+	if _, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest()); err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+
+	// Notificação best-effort ao agente (contracts §3): sinal entregue após
+	// o Commit; a varredura do ticker recupera pendentes não notificados.
+	select {
+	case <-aviso:
+	default:
+		t.Error("criação deveria notificar o agente (best-effort)")
+	}
+}
+
+func TestCreateKPI_NotificacaoBestEffortNaoBloqueia(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, &explodeGenerator{t: t})
+
+	// Canal sem buffer: um envio bloqueante penduraria a criação — o
+	// best-effort descarta o sinal quando o agente não está ouvindo.
+	aviso := make(chan struct{})
+	svc.SetNotificador(aviso)
+
+	expectCriacaoEnfileirandoDoisTrabalhos(mock)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.CreateKPIWithMetasAndGenerateRequirements(validCreateRequest())
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("esperava sucesso, obteve erro: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("notificação bloqueou a criação (deveria ser best-effort)")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T017 — US1: transições de status por etapa em UMA transação
+// (FR-009..FR-012; data-model §2/§5.7, SC-009)
+// ---------------------------------------------------------------------------
+
+// expectIniciarEtapa enfileira as expectativas de início de etapa:
+// Begin → trabalho EM_PROCESSAMENTO → projeção de status no KPI → Commit.
+func expectIniciarEtapa(mock sqlmock.Sqlmock, trabalhoID, kpiID uint, statusKPI string) {
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoEmProcessamento, trabalhoID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \? WHERE id = \?`).
+		WithArgs(statusKPI, kpiID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+}
+
+// expectFalhaEtapa enfileira o espelhamento de falha (data-model §5.7):
+// trabalho FALHA + contadores/erro e KPI Falha * com os mesmos diagnósticos.
+func expectFalhaEtapa(mock sqlmock.Sqlmock, statusKPI string, motivo string, trabalhoID, kpiID uint) {
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \?, tentativas_falha = tentativas_falha \+ 1, ultimo_erro = \?, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.TrabalhoFalha, motivo, trabalhoID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, ultimo_erro = \?, tentativas_falha = tentativas_falha \+ 1 WHERE id = \?`).
+		WithArgs(statusKPI, motivo, kpiID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+}
+
+func TestEtapa_IniciarProjetaStatusPorTipo(t *testing.T) {
+	casos := []struct {
+		nome      string
+		trabalho  *models.TrabalhoGeracao
+		statusKPI string
+	}{
+		{
+			nome:      "meta projeta Gerando Metas",
+			trabalho:  &models.TrabalhoGeracao{ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta, Status: models.TrabalhoPendente},
+			statusKPI: models.StatusGerandoMetas,
+		},
+		{
+			nome:      "requisito projeta Gerando Requisitos",
+			trabalho:  &models.TrabalhoGeracao{ID: 2, KPIID: 10, Tipo: models.TrabalhoTipoRequisito, Status: models.TrabalhoPendente},
+			statusKPI: models.StatusGerandoRequisitos,
+		},
+	}
+
+	for _, tc := range casos {
+		t.Run(tc.nome, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			svc := NewKPIService(db, &explodeGenerator{t: t})
+
+			expectIniciarEtapa(mock, tc.trabalho.ID, tc.trabalho.KPIID, tc.statusKPI)
+
+			if err := svc.IniciarEtapa(tc.trabalho); err != nil {
+				t.Fatalf("esperava sucesso, obteve: %v", err)
+			}
+			// ExpectationsWereMet (cleanup) valida os UPDATEs emitidos.
+		})
+	}
+}
+
+func TestEtapa_FalhaMetasEspelhaTrabalhoEKPI(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator(reqsJSON, nil)
+	gen.goalsErr = errors.New("ollama fora do ar")
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta,
+		Status: models.TrabalhoPendente, Reset: false,
+	}
+
+	// carga do KPI para a montagem do prompt
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	// início da etapa → Gerando Metas
+	expectIniciarEtapa(mock, 1, 10, models.StatusGerandoMetas)
+	// GenerateGoals falha → espelho da falha (§5.7)
+	motivo := "Falha ao gerar metas: erro ao chamar Ollama: ollama fora do ar"
+	expectFalhaEtapa(mock, models.StatusFalhaMetas, motivo, 1, 10)
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err == nil {
+		t.Fatal("esperava erro propagado da etapa de metas")
+	}
+	// Requisitos interrompidos pela falha de metas (FR-009).
+	if gen.reqsCalls() != 0 {
+		t.Errorf("gerador de requisitos não deveria ser chamado após falha de metas, obteve %d chamadas",
+			gen.reqsCalls())
+	}
+}
+
+func TestEtapa_SucessoRequisitosTransicionaParaProcessado(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator(reqsJSON, nil)
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 2, KPIID: 10, Tipo: models.TrabalhoTipoRequisito,
+		Status: models.TrabalhoPendente, Reset: false,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	// início da etapa → Gerando Requisitos
+	expectIniciarEtapa(mock, 2, 10, models.StatusGerandoRequisitos)
+
+	// conclusão da etapa: conjunto novo + CONCLUIDO + PROCESSADO limpando
+	// contadores na MESMA transação (FR-011/FR-012, SC-009)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, kpi_id, codigo FROM requisito_kpi`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "kpi_id", "codigo"}))
+	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	mock.ExpectExec("INSERT INTO requisito_kpi").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO requisito_kpi").
+		WillReturnResult(sqlmock.NewResult(2, 1))
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoConcluido, uint(2)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, tentativas_falha = 0, ultimo_erro = NULL, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.StatusProcessado, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err != nil {
+		t.Fatalf("esperava sucesso na etapa de requisitos, obteve: %v", err)
+	}
+	// ExpectationsWereMet valida o UPDATE de PROCESSADO com contadores limpos.
+}
+
+// ---------------------------------------------------------------------------
+// T020 — prompt e parse da etapa de metas (FR-006)
+// ---------------------------------------------------------------------------
+
+func TestPromptMetas_UsaSnapshotDoTrabalho(t *testing.T) {
+	kpi := &models.KPI{ID: 10, Nome: "KPI Teste", Objetivo: "Objetivo do KPI"}
+	kpi.Indicador = &models.Indicador{ID: 1, Nome: "Indicador X"}
+	objetivo := "Objetivo do snapshot"
+	tipo := "PERCENTUAL"
+	per := "MENSAL"
+	trabalho := &models.TrabalhoGeracao{
+		Objetivo: &objetivo, TipoMeta: &tipo, Periodicidade: &per,
+	}
+
+	prompt, err := promptMetas(kpi, trabalho)
+	if err != nil {
+		t.Fatalf("promptMetas falhou: %v", err)
+	}
+	var pedido models.MetasRequest
+	if err := json.Unmarshal([]byte(prompt), &pedido); err != nil {
+		t.Fatalf("prompt não é JSON válido: %v", err)
+	}
+	if pedido.Objetivo != objetivo {
+		t.Errorf("objetivo deveria vir do snapshot do trabalho, obteve %q", pedido.Objetivo)
+	}
+	if pedido.TipoMeta != tipo || pedido.Periodicidade != per {
+		t.Errorf("tipo_meta/periodicidade deveriam vir do snapshot, obteve %q/%q",
+			pedido.TipoMeta, pedido.Periodicidade)
+	}
+	if !strings.Contains(pedido.Instrucao, "metas_sugeridas") {
+		t.Errorf("instrução deveria fixar o shape metas_sugeridas: %q", pedido.Instrucao)
+	}
+	if pedido.Indicador.ID != 1 || pedido.Indicador.Nome != "Indicador X" {
+		t.Errorf("indicador do KPI não repassado: %+v", pedido.Indicador)
+	}
+}
+
+// FR-022 — o prompt da etapa META informa ao modelo o ano de criação do KPI
+// (fuso America/Sao_Paulo) como referência do campo `ano` de cada meta.
+func TestPromptMetas_RepassaAnoDeCriacao(t *testing.T) {
+	sp, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatalf("fuso America/Sao_Paulo indisponível: %v", err)
+	}
+	kpi := &models.KPI{
+		ID: 10, Nome: "KPI Teste", Objetivo: "Objetivo do KPI",
+		DataCriacao: time.Date(2026, 3, 15, 10, 0, 0, 0, sp),
+	}
+
+	prompt, err := promptMetas(kpi, nil)
+	if err != nil {
+		t.Fatalf("promptMetas falhou: %v", err)
+	}
+	var pedido models.MetasRequest
+	if err := json.Unmarshal([]byte(prompt), &pedido); err != nil {
+		t.Fatalf("prompt não é JSON válido: %v", err)
+	}
+	if pedido.AnoCriacao != 2026 {
+		t.Errorf("ano_criacao no prompt = %d, esperado 2026 (FR-022)", pedido.AnoCriacao)
+	}
+	if !strings.Contains(pedido.Instrucao, "ano_criacao") {
+		t.Errorf("instrução deveria referenciar ano_criacao: %q", pedido.Instrucao)
+	}
+}
+
+// FR-022 — o `ano` persistido é sensível à data de criação do KPI: mesmo
+// que o modelo devolva anos divergentes, o serviço força `ano` ao ano de
+// criação e realinha o prefixo de `periodo_referencia` (determinístico).
+func TestGerarMetas_ForaAnoDaCriacaoDoKPI(t *testing.T) {
+	gen := newFakeGenerator("", nil)
+	gen.goalsResponse = `{"metas_sugeridas":[
+		{"ano":2099,"periodo_referencia":"2099-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null},
+		{"ano":2099,"periodo_referencia":"2099-07","valor_meta_numerica":20,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null}
+	]}`
+	svc := NewKPIService(nil, gen)
+
+	sp, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatalf("fuso America/Sao_Paulo indisponível: %v", err)
+	}
+	kpi := &models.KPI{
+		ID: 10, Nome: "KPI Teste", Objetivo: "Objetivo do KPI",
+		DataCriacao: time.Date(2026, 3, 15, 10, 0, 0, 0, sp),
+	}
+
+	metas, err := svc.gerarMetas(context.Background(), kpi, nil)
+	if err != nil {
+		t.Fatalf("gerarMetas falhou: %v", err)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("esperava 2 metas, obteve %d", len(metas))
+	}
+	esperados := []string{"2026-01", "2026-07"}
+	for i, m := range metas {
+		if m.Ano != 2026 {
+			t.Errorf("meta %d: ano = %d, esperado 2026 (ano de criação do KPI; FR-022)", i, m.Ano)
+		}
+		if m.PeriodoReferencia == nil {
+			t.Errorf("meta %d: periodo_referencia nulo", i)
+			continue
+		}
+		if *m.PeriodoReferencia != esperados[i] {
+			t.Errorf("meta %d: periodo_referencia = %q, esperado %q (realinhado; FR-022)",
+				i, *m.PeriodoReferencia, esperados[i])
+		}
+	}
+}
+
+func TestPromptMetas_SemTrabalhoUsaKPI(t *testing.T) {
+	kpi := &models.KPI{ID: 10, Nome: "KPI Teste", Objetivo: "Objetivo do KPI"}
+
+	prompt, err := promptMetas(kpi, nil)
+	if err != nil {
+		t.Fatalf("promptMetas falhou: %v", err)
+	}
+	var pedido models.MetasRequest
+	if err := json.Unmarshal([]byte(prompt), &pedido); err != nil {
+		t.Fatalf("prompt não é JSON válido: %v", err)
+	}
+	if pedido.Objetivo != "Objetivo do KPI" {
+		t.Errorf("sem trabalho o objetivo vem do KPI, obteve %q", pedido.Objetivo)
+	}
+	if pedido.TipoMeta != "" || pedido.Periodicidade != "" {
+		t.Errorf("sem snapshot os campos de etapa devem ficar vazios, obteve %q/%q",
+			pedido.TipoMeta, pedido.Periodicidade)
+	}
+}
+
+func TestParseMetasResponse_TextoAoRedorETolerado(t *testing.T) {
+	svc := &KPIService{}
+	resposta := "Aqui estão as metas:\n" + metasJSON + "\nEspero que ajude!"
+
+	metas, err := svc.parseMetasResponse(resposta)
+	if err != nil {
+		t.Fatalf("parse falhou com texto ao redor: %v", err)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("esperava 1 meta, obteve %d", len(metas))
+	}
+	if metas[0].Ano != 2026 || metas[0].PeriodoReferencia == nil ||
+		*metas[0].PeriodoReferencia != "2026-01" {
+		t.Errorf("meta divergente: %+v", metas[0])
+	}
+}
+
+func TestParseMetasResponse_SemJSONErro(t *testing.T) {
+	svc := &KPIService{}
+	if _, err := svc.parseMetasResponse("resposta sem json nenhum"); err == nil {
+		t.Fatal("esperava erro para resposta sem JSON")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T029 — reset por etapa na execução (FR-015; SC-005/SC-006/SC-010)
+// ---------------------------------------------------------------------------
+
+// metasJSONDuplicada traz 3 metas com uma duplicata interna em
+// (ano, periodo_referencia): com reset o filtro anti-duplicidade deve
+// descartá-la mesmo sem consultar as existentes (FR-021/SC-010).
+const metasJSONDuplicada = `{"metas_sugeridas":[
+	{"ano":2026,"periodo_referencia":"2026-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"primeira"},
+	{"ano":2026,"periodo_referencia":"2026-01","valor_meta_numerica":11,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"duplicata"},
+	{"ano":2026,"periodo_referencia":"2026-02","valor_meta_numerica":12,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"distinta"}
+]}`
+
+func TestEtapa_ResetMetas_DeletaENaMesmaTransacao(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("", errors.New("gerador não usado"))
+	gen.goalsResponse = metasJSONDuplicada
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta,
+		Origem: models.TrabalhoOrigemManual, Reset: true,
+		Status: models.TrabalhoEmProcessamento,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectIniciarEtapa(mock, 1, 10, models.StatusGerandoMetas)
+	mock.ExpectQuery("SELECT status FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoRequisito).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(models.TrabalhoPendente))
+	mock.ExpectBegin()
+	// FR-015: DELETE do conjunto antigo ANTES dos INSERTs, na MESMA tx.
+	mock.ExpectExec("DELETE FROM meta WHERE kpi_id = \\?").
+		WithArgs(uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	// Sem SELECT de existentes (reset substitui); dedup interno descarta a
+	// duplicata da resposta → 2 INSERTs para 3 metas geradas.
+	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(101, 1))
+	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(102, 1))
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoConcluido, uint(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, tentativas_falha = 0, ultimo_erro = NULL, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.StatusGerandoRequisitos, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err != nil {
+		t.Fatalf("etapa META com reset falhou: %v", err)
+	}
+	if gen.reqsCalls() != 0 {
+		t.Errorf("etapa de metas não deve invocar o gerador de requisitos")
+	}
+}
+
+func TestEtapa_ResetRequisitos_DeletaENaMesmaTransacao(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator(reqsJSON, nil)
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 2, KPIID: 10, Tipo: models.TrabalhoTipoRequisito,
+		Origem: models.TrabalhoOrigemManual, Reset: true,
+		Status: models.TrabalhoEmProcessamento,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectIniciarEtapa(mock, 2, 10, models.StatusGerandoRequisitos)
+	mock.ExpectBegin()
+	// FR-015: DELETE do conjunto antigo ANTES dos INSERTs, na MESMA tx —
+	// sem SELECT de existentes (reset substitui o conjunto inteiro).
+	mock.ExpectExec("DELETE FROM requisito_kpi WHERE kpi_id = \\?").
+		WithArgs(uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(2, 1))
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoConcluido, uint(2)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, tentativas_falha = 0, ultimo_erro = NULL, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.StatusProcessado, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err != nil {
+		t.Fatalf("etapa REQUISITO com reset falhou: %v", err)
+	}
+}
+
+func TestEtapa_SemReset_DescartaMetasForaDoAnoDeCriacao(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("", errors.New("gerador não usado"))
+	gen.goalsResponse = metasJSON
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta,
+		Origem: models.TrabalhoOrigemAutomatica, Reset: false,
+		Status: models.TrabalhoEmProcessamento,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectIniciarEtapa(mock, 1, 10, models.StatusGerandoMetas)
+	mock.ExpectQuery("SELECT status FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoRequisito).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(models.TrabalhoPendente))
+	mock.ExpectBegin()
+	// FR-022: sem reset, DELETE das metas fora do ano de criação ANTES de
+	// listar as existentes — legado (ex.: 2025 num KPI de 2026) não é
+	// preservado na fusão.
+	anoCriacao := models.AnoEmSP(time.Now())
+	mock.ExpectExec("DELETE FROM meta WHERE kpi_id = \\? AND ano != \\?").
+		WithArgs(uint(10), anoCriacao).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	// SC-006/SC-010: existentes no ano são listados e preservados;
+	// apenas as distintas entram (filtro anti-duplicidade).
+	mock.ExpectQuery("FROM meta").WillReturnRows(
+		sqlmock.NewRows([]string{"id", "kpi_id", "ano", "periodo_referencia"}).
+			AddRow(50, 10, anoCriacao, "2026-12"),
+	)
+	// metasJSON tem 1 meta (2026/2026-01) — distinta da existente → 1 INSERT.
+	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(101, 1))
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoConcluido, uint(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, tentativas_falha = 0, ultimo_erro = NULL, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.StatusGerandoRequisitos, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err != nil {
+		t.Fatalf("etapa META sem reset falhou: %v", err)
+	}
+}
+
+// T049 [Convergence] — SC-005: "Falha na regeneração preserva os registros
+// antigos". Regeneração com reset=true cujo INSERT falha deve emitir
+// Rollback SEM Commit na MESMA transação do DELETE — os registros antigos
+// do conjunto permanecem intactos no banco (spec.md:88/144; Constituição III).
+// A ordem imposta pelo sqlmock (Begin → DELETE → INSERT(falha) → Rollback,
+// sem ExpectCommit) faz o teste falhar se a implementação commitar.
+func TestEtapa_ResetMetas_FalhaInsert_RollbackPreservaAntigos(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("", errors.New("gerador não usado"))
+	gen.goalsResponse = metasJSON
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta,
+		Origem: models.TrabalhoOrigemManual, Reset: true,
+		Status: models.TrabalhoEmProcessamento,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectIniciarEtapa(mock, 1, 10, models.StatusGerandoMetas)
+	mock.ExpectQuery("SELECT status FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoRequisito).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(models.TrabalhoPendente))
+	mock.ExpectBegin()
+	// DELETE dos antigos acontece ANTES do INSERT — dentro da mesma tx.
+	mock.ExpectExec("DELETE FROM meta WHERE kpi_id = \\?").
+		WithArgs(uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	// O INSERT falha (ex.: violação do índice único) — nenhum Commit pode
+	// ser emitido; Rollback devolve o conjunto antigo ao banco.
+	mock.ExpectExec("INSERT INTO meta").
+		WillReturnError(errors.New("Erro1062: entrada duplicada"))
+	mock.ExpectRollback()
+
+	err := svc.ExecutarEtapa(context.Background(), trabalho)
+	if err == nil {
+		t.Fatal("esperava erro quando o INSERT da regeneração falha")
+	}
+	if !strings.Contains(err.Error(), "erro ao inserir registros da etapa") {
+		t.Errorf("erro deveria reportar a falha de INSERT da etapa, obteve: %v", err)
+	}
+	// sqlmock (ordem estrita): ExpectRollback sem ExpectCommit — se a
+	// implementação commitasse, a chamada seria inesperada e o cleanup
+	// de ExpectationsWereMet falharia o teste.
+}
+
+// ---------------------------------------------------------------------------
+// T030 — objetivo informado/ausente no enqueue manual (FR-020; SC-012; R17)
+// ---------------------------------------------------------------------------
+
+func TestGerarEstrutura_ObjetivoInformado_AtualizaKPINaMesmaTransacao(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("", errors.New("gerador não usado"))
+	svc := NewKPIService(db, gen)
+	objetivo := "Novo objetivo revisado"
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	mock.ExpectBegin()
+	// R17: UPDATE de objetivo na MESMA transação do INSERT do trabalho.
+	mock.ExpectExec("UPDATE kpi SET objetivo = \\? WHERE id = \\?").
+		WithArgs("Novo objetivo revisado", uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	// Snapshot de tipo_meta/periodicidade copiado do último trabalho META.
+	mock.ExpectQuery("SELECT tipo_meta, periodicidade FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoMeta).
+		WillReturnRows(sqlmock.NewRows([]string{"tipo_meta", "periodicidade"}).
+			AddRow("MAIOR", "MENSAL"))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(
+			uint(10), models.TrabalhoTipoMeta, models.TrabalhoOrigemManual,
+			false,
+			"Novo objetivo revisado", // snapshot com o valor NOVO
+			"MAIOR", "MENSAL",
+			nil, nil,
+			models.TrabalhoPendente, uint(0), nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(7, 1))
+	mock.ExpectCommit()
+
+	ack, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta", Objetivo: &objetivo,
+	}, 10)
+	if err != nil {
+		t.Fatalf("GerarEstrutura falhou: %v", err)
+	}
+	if !ack.Success || ack.TrabalhoID != 7 || ack.KPIID != 10 ||
+		ack.Tipo != "meta" || ack.Status != "PENDENTE" {
+		t.Errorf("ack divergente: %+v", ack)
+	}
+	if gen.reqsCalls() != 0 || gen.goalsCalls() != 0 {
+		t.Errorf("enfileiramento não deve invocar o gerador")
+	}
+}
+
+func TestGerarEstrutura_ObjetivoAusente_SnapshotCopiadoSemUpdate(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	mock.ExpectBegin()
+	// NENHUM UPDATE de objetivo: ausente ⇒ reusa o gravado (FR-020).
+	mock.ExpectQuery("SELECT tipo_meta, periodicidade FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoMeta).
+		WillReturnRows(sqlmock.NewRows([]string{"tipo_meta", "periodicidade"}).
+			AddRow("MAIOR", "MENSAL"))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(
+			uint(10), models.TrabalhoTipoMeta, models.TrabalhoOrigemManual,
+			false,
+			"Reduzir falhas de entrega", // snapshot copia o valor GRAVADO
+			"MAIOR", "MENSAL",
+			nil, nil,
+			models.TrabalhoPendente, uint(0), nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(8, 1))
+	mock.ExpectCommit()
+
+	ack, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta",
+	}, 10)
+	if err != nil {
+		t.Fatalf("GerarEstrutura falhou: %v", err)
+	}
+	if ack.TrabalhoID != 8 {
+		t.Errorf("trabalho_id divergente: %d", ack.TrabalhoID)
+	}
+}
+
+func TestGerarEstrutura_TipoRequisito_EnfileiraQuantidadesNoSnapshot(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+	tec, nao := uint(4), uint(2)
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	// Sequência: última META CONCLUIDO ⇒ enfileiramento liberado (FR-009).
+	mock.ExpectQuery("SELECT status FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoMeta).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(models.TrabalhoConcluido))
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(
+			uint(10), models.TrabalhoTipoRequisito, models.TrabalhoOrigemManual,
+			false,
+			nil, nil, nil, // snapshots de META ficam nulos na etapa REQUISITO
+			&tec, &nao,
+			models.TrabalhoPendente, uint(0), nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(9, 1))
+	mock.ExpectCommit()
+
+	ack, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "requisito", Tecnico: &tec, Naotecnico: &nao,
+	}, 10)
+	if err != nil {
+		t.Fatalf("GerarEstrutura falhou: %v", err)
+	}
+	if ack.TrabalhoID != 9 || ack.Tipo != "requisito" {
+		t.Errorf("ack divergente: %+v", ack)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T031 — bloqueio de sequência e conflitos tipados (FR-009/FR-017;
+// contracts §4 validação 5 + 409s)
+// ---------------------------------------------------------------------------
+
+func TestGerarEstrutura_RequisitoComMetasEmAberto_Bloqueado(t *testing.T) {
+	casos := []string{
+		models.TrabalhoPendente,
+		models.TrabalhoEmProcessamento,
+		models.TrabalhoFalha,
+	}
+	for _, statusMeta := range casos {
+		t.Run(statusMeta, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+			mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+			mock.ExpectQuery("SELECT status FROM trabalho_geracao").
+				WithArgs(uint(10), models.TrabalhoTipoMeta).
+				WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(statusMeta))
+			// NENHUM Begin/INSERT: a validação de sequência antecede o enqueue.
+
+			_, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+				ID: 10, Tipo: "requisito",
+			}, 10)
+			if !errors.Is(err, ErrMetasPendentes) {
+				t.Fatalf("esperava ErrMetasPendentes, obteve: %v", err)
+			}
+		})
+	}
+}
+
+func TestGerarEstrutura_ClaimAtivo_409(t *testing.T) {
+	if !TryClaim(10) {
+		t.Fatal("setup: claim deveria estar livre")
+	}
+	defer Release(10)
+
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+
+	_, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta",
+	}, 10)
+	if !errors.Is(err, ErrKPIEmProcessamento) {
+		t.Fatalf("esperava ErrKPIEmProcessamento, obteve: %v", err)
+	}
+}
+
+func TestGerarEstrutura_CooldownAtivo_409(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	ultima := time.Now().Add(-time.Minute)
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(
+		kpiIndicadorRowsStatus(10, models.StatusFalhaMetas, 1, nil, &ultima),
+	)
+
+	_, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta",
+	}, 10)
+	if !errors.Is(err, ErrCooldownAtivo) {
+		t.Fatalf("esperava ErrCooldownAtivo, obteve: %v", err)
+	}
+}
+
+func TestGerarEstrutura_DefesaValidacoesAntesDoBanco(t *testing.T) {
+	// Sem expectativas no mock: qualquer toque em DB falharia — as validações
+	// de T028 devem ser re-executadas no serviço (defesa em profundidade).
+	casos := []struct {
+		nome     string
+		req      *models.GerarEstruturaRequest
+		esperado string
+	}{
+		{"id divergente", &models.GerarEstruturaRequest{ID: 99, Tipo: "meta"},
+			"id do corpo difere do id da rota"},
+		{"resetMetas sem objetivo", &models.GerarEstruturaRequest{
+			ID: 10, Tipo: "meta", ResetMetas: true,
+		}, "informe o objetivo: obrigatório quando resetMetas=true"},
+		{"tipo inválido", &models.GerarEstruturaRequest{ID: 10, Tipo: "banana"},
+			"campo 'tipo' inválido: use 'meta' ou 'requisito'"},
+	}
+	for _, tc := range casos {
+		t.Run(tc.nome, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+			_, err := svc.GerarEstrutura(tc.req, 10)
+			if err == nil || err.Error() != tc.esperado {
+				t.Fatalf("esperava %q, obteve: %v", tc.esperado, err)
+			}
+			_ = mock
+		})
 	}
 }

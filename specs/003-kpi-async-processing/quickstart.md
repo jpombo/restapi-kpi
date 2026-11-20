@@ -12,7 +12,7 @@ Guia de execução/validação ponta a ponta. Não contém código de implementa
 - Ollama **opcional** para os testes unitários (**obrigatório apenas** nos cenários E2E de PROCESSADO/FALHA real)
 - Variáveis conforme `README.md`/`config`: `DB_*`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT`
 
-## 1. Setup do banco (inclui reset histórico — FR-014/SC-012)
+## 1. Preparação do banco (inclui reset histórico — FR-014/SC-012)
 
 ```bash
 # Destrói o schema antigo (ambiente PoC; dados são resetados por requisito da spec)

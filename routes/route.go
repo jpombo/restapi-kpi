@@ -23,7 +23,7 @@ func SetupRoutes(handler *handlers.KPIHandler) *mux.Router {
 	api.HandleFunc("/kpis", handler.CreateKPIWithMetas).Methods("POST")
 	api.HandleFunc("/kpis", handler.GetAllKPIs).Methods("GET")
 	api.HandleFunc("/kpis/{id}", handler.GetKPI).Methods("GET")
-	api.HandleFunc("/kpis/{id}/generate-requirements", handler.GenerateRequirementsForKPI).Methods("POST")
+	api.HandleFunc("/kpis/{id}/generate-structure", handler.GerarEstrutura).Methods("POST")
 
 	return router
 }

@@ -5,8 +5,10 @@
 > geração de requisitos via IA (Ollama).
 
 API REST que recebe requisições nos endpoints, alimenta uma base de dados MySQL
-(KPIs, metas e requisitos) e usa o Ollama para gerar requisitos de software a
-partir dos KPIs — retornando ao chamador o status do processamento.
+(KPIs, metas e requisitos) e usa o Ollama para gerar **metas e requisitos de
+software a partir do `objetivo` do KPI** — em pipeline assíncrono (fila
+`trabalho_geracao` + agente em segundo plano), expondo ao chamador o **status
+por etapa** do processamento.
 
 ## Pré-requisitos
 
@@ -14,7 +16,7 @@ partir dos KPIs — retornando ao chamador o status do processamento.
 |------|--------------|------------|
 | Go 1.21+ | **Sim** | Compilação e execução do serviço |
 | MySQL 8.x | **Sim** | Banco `restmetas` (DDL em `scripts/schema.sql`) |
-| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; apenas a geração de requisitos falha de forma controlada (HTTP 304) ou em log. Modelo usado: `kpi-requirement-generator` (recriável com `scripts/Modelfile`) |
+| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; a geração em segundo plano falha de forma controlada → status `Falha Metas`/`Falha Requisitos` com retry após o cooldown. Modelo usado: `kpi-requirement-generator` (recriável com `scripts/Modelfile`) |
 
 > **Nota de hardware**: o Ollama pode consumir 100% da CPU em máquinas antigas.
 > Durante o desenvolvimento, valide os endpoints sem Ollama antes de subi-lo.
@@ -88,26 +90,38 @@ execução.
 
 ### Ciclo de vida e encerramento
 
-- **Agente em segundo plano**: um singleton processa KPIs `CRIADO`/`FALHA`
-  (retomada imediata no start e varredura a cada 60 s). A criação de KPI
-  **nunca** chama o Ollama — a geração é feita pelo agente ou pelo endpoint
-  síncrono.
+- **Agente em segundo plano**: um singleton varre a fila `trabalho_geracao`
+  (retomada imediata no start e varredura a cada 60 s) e processa **um
+  trabalho por ciclo**, na sequência **metas → requisitos**. A criação de KPI
+  **nunca** chama o Ollama: ela grava o KPI + os 2 trabalhos numa única
+  transação e o agente executa as etapas depois.
+- **Status por etapa**: `CRIADO` → `Gerando Metas` → `Gerando Requisitos` →
+  `PROCESSADO`, com `Falha Metas`/`Falha Requisitos` nos caminhos de falha —
+  visíveis nas consultas (`erro_processamento` expõe o motivo em PT-BR).
+  Retry é **por etapa**, após cooldown (15 min até 5 falhas; 24 h da 6ª em
+  diante).
+- **Coerência de datas (FR-022)**: o `ano` de cada meta é sempre o ano de
+  criação do KPI (fuso `America/Sao_Paulo`); `periodo_referencia` (`AAAA-MM`)
+  tem o prefixo de ano realinhado na geração (ex.: `2023-07` → `2026-07`) e o
+  merge com `reset=false` descarta metas existentes fora do ano. Requisitos
+  usam `data_criacao` do instante da geração.
 - **Encerramento gracioso** (`Ctrl+C` / `SIGTERM`): cancela o contexto →
   drena o agente (timeout 5 s) → `server.Shutdown` (timeout 10 s) → fecha o
-  banco **por último**. Gerações em andamento abortam sem marcar `FALHA` e
-  os claims são liberados.
-- **Retomada**: ao reiniciar, registros `CRIADO`/`FALHA` pendentes são
-  reprocesados automaticamente pelo ciclo inicial do agente (FR-011).
+  banco **por último**. Gerações em andamento abortam sem virar falha de
+  negócio e os claims são liberados.
+- **Retomada**: ao reiniciar, trabalhos `EM_PROCESSAMENTO` voltam a
+  `PENDENTE` e os pendentes são reprocesados pelo ciclo inicial do agente
+  (FR-011).
 
 ## Endpoints
 
 | Método | Caminho | Propósito |
 |--------|---------|-----------|
 | GET | `/api/v1/health` | Health check |
-| POST | `/api/v1/kpis` | Criar KPI com metas (`status = CRIADO`; geração via agente) |
-| GET | `/api/v1/kpis` | Listar KPIs ativos |
-| GET | `/api/v1/kpis/{id}` | Buscar KPI com metas por ID |
-| POST | `/api/v1/kpis/{id}/generate-requirements` | Gerar requisitos (síncrono) para KPI existente |
+| POST | `/api/v1/kpis` | Criar KPI com `objetivo` (payload de 5 campos; grava KPI + 2 trabalhos numa transação e responde com exatamente 5 campos, `status = CRIADO`) |
+| GET | `/api/v1/kpis` | Listar KPIs ativos (cada item com `objetivo` e `status` por etapa) |
+| GET | `/api/v1/kpis/{id}` | Buscar KPI com metas, `objetivo`, status por etapa e requisitos vigentes (sem `kpi_analisado`) |
+| POST | `/api/v1/kpis/{id}/generate-structure` | Gerar Estrutura (Gerar metas/requisitos sob demanda com `reset*`; enfileira e responde ack assíncrono) |
 
 Referência completa (payloads, respostas e códigos de status):
 [docs/endpoints.md](docs/endpoints.md).

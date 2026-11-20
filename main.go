@@ -33,6 +33,11 @@ func main() {
 	// Criar service
 	kpiService := service.NewKPIService(db, ollamaClient)
 
+	// Canal de aviso best-effort: a criação de KPI sinaliza o agente após o
+	// Commit para não esperar o próximo tick do ticker (FR-004/FR-012).
+	aviso := make(chan struct{}, 1)
+	kpiService.SetNotificador(aviso)
+
 	// Criar handler
 	kpiHandler := handlers.NewKPIHandler(kpiService)
 
@@ -72,7 +77,7 @@ func main() {
 		log.Println("  POST   /api/v1/kpis                    - Criar KPI com metas (status CRIADO; geração via agente)")
 		log.Println("  GET    /api/v1/kpis                    - Listar todos os KPIs")
 		log.Println("  GET    /api/v1/kpis/{id}               - Buscar KPI por ID")
-		log.Println("  POST   /api/v1/kpis/{id}/generate-requirements - Gerar requisitos para KPI existente")
+		log.Println("  POST   /api/v1/kpis/{id}/generate-structure - Gerar Estrutura (enfileira META/REQUISITO)")
 		log.Println("  GET    /api/v1/health                  - Health check")
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			servidorDone <- err

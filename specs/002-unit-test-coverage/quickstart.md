@@ -1,6 +1,6 @@
 # Quickstart — Validação da feature 002-unit-test-coverage
 
-**Feature**: 002-unit-test-coverage | **Data**: 2026-11-08
+**Feature**: 002-unit-test-coverage | **Data**: 08/11/2026
 
 Guia de validação ponta a ponta da suíte de testes e do portão de cobertura.
 Não inclui código de implementação nem os testes em si (isso fica em

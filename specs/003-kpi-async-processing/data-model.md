@@ -1,9 +1,9 @@
 # Modelo de Dados: Processamento Assíncrono de KPI e METAS
 
-**Feature**: `003-kpi-async-processing` | **Data**: 2026-11-13
-**Spec**: [spec.md](./spec.md) | **Pesquisa**: [research.md](./research.md)
+**Feature**: `003-kpi-async-processing` | **Data**: 13/11/2026
+**Especificação**: [spec.md](./spec.md) | **Pesquisa**: [research.md](./research.md)
 
-> Fonte da verdade do DDL: `scripts/schema.sql` (atualizado no mesmo change deste design). Este documento descreve entidades, campos, regras e transições — não contém código de implementação.
+> Fonte da verdade do DDL: `scripts/schema.sql` (atualizado na mesma mudança deste design). Este documento descreve entidades, campos, regras e transições — não contém código de implementação.
 
 ## 1. Entidades
 
@@ -18,7 +18,7 @@ Atributos existentes preservados: `id`, `indicador_id`, `nome`, `descricao`, `ti
 | `status` | `VARCHAR(15)` NOT NULL | não | `'CRIADO'` | Estado de processamento: `CRIADO \| PROCESSADO \| FALHA` (FR-002) |
 | `tentativas_falha` | `INT UNSIGNED` NOT NULL | não | `0` | Contagem de falhas acumuladas na vida atual do registro (FR-006) |
 | `ultimo_erro` | `TEXT` | sim | `NULL` | Motivo da última falha, mensagem PT-BR exposta nas consultas quando `status = FALHA` (FR-018) |
-| `data_ultima_tentativa` | `DATETIME` | sim | `NULL` | Momento da última tentativa de processamento; regravado no instante da falha — base da janela de retry (Assumptions: conta a partir do registro da falha mais recente) |
+| `data_ultima_tentativa` | `DATETIME` | sim | `NULL` | Momento da última tentativa de processamento; regravado no instante da falha — base da janela de retry (Premissas: conta a partir do registro da falha mais recente) |
 
 **Índice novo:** `idx_kpi_status_tentativa (status, tentativas_falha, data_ultima_tentativa)` — sustenta a varredura de elegíveis do agente (R10/R3).
 
@@ -29,7 +29,7 @@ Atributos existentes preservados: `id`, `indicador_id`, `nome`, `descricao`, `ti
 
 ### 1.2 `meta` (sem alteração)
 
-Conforme Q1/2026-11-09: **sem** coluna de status, sem processamento pelo agente (FR-008). Atributos e FK `kpi_id` permanecem; gravação transacional junto do KPI (FR-001/US4).
+Conforme Q1/09/11/2026: **sem** coluna de status, sem processamento pelo agente (FR-008). Atributos e FK `kpi_id` permanecem; gravação transacional junto do KPI (FR-001/US4).
 
 ### 1.3 `requisito_kpi` (sem alteração de schema)
 
@@ -74,7 +74,7 @@ Catálogos/seed inalterados.
   com `Cooldown(n) = 15 min se n ≤ 5; 24 h se n ≥ 6` (FR-006).
 - `PROCESSADO` → nunca elegível **para o varredor do agente**; o endpoint manual aceita regeneração de `PROCESSADO` (FR-016) — a barreira de cooldown aplica-se somente a `FALHA`.
 
-**Claim (não é estado):** trava em memória por instância (`service/claims.go`); adquirido antes de qualquer chamada ao Ollama e liberado ao concluir (inclusive no cancelamento de shutdown). Não há coluna de claim — coordenação entre instâncias está fora de escopo (Assumptions, FR-012).
+**Claim (não é estado):** trava em memória por instância (`service/claims.go`); adquirido antes de qualquer chamada ao Ollama e liberado ao concluir (inclusive no cancelamento de shutdown). Não há coluna de claim — coordenação entre instâncias está fora de escopo (Premissas, FR-012).
 
 ## 3. Modelos de domínio (`models/models.go`)
 

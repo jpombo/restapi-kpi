@@ -21,6 +21,15 @@ var ErrCooldownAtivo = errors.New("Novo processamento disponível")
 // (FR-003/SC-006, T045).
 var ErrIndicadorNaoEncontrado = errors.New("não encontrado")
 
+// ErrKPINaoEncontrado sinaliza recurso inexistente na Gerar Estrutura —
+// HTTP 404 com corpo padrão (research R15; contracts §4).
+var ErrKPINaoEncontrado = errors.New("KPI não encontrado")
+
+// ErrMetasPendentes bloqueia enfileiramento de REQUISITO enquanto a etapa
+// META não concluiu com sucesso (FR-009; contracts §4 validação 5) —
+// HTTP 400 no handler.
+var ErrMetasPendentes = errors.New("as metas do KPI ainda não foram geradas com sucesso")
+
 // cooldownError carrega o instante em que a nova tentativa fica elegível.
 type cooldownError struct {
 	ate time.Time

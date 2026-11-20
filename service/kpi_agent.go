@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"log"
 	"time"
+
+	"kpi-requirement-generator/models"
 )
 
 // intervaloVarredura do agente em segundo plano (constante — research R14).
 const intervaloVarredura = 60 * time.Second
 
-// KPIAgent é o agente singleton por instância da aplicação: varre os KPIs
-// elegíveis (CRIADO/FALHA) e gera requisitos com claim atômico por registro
-// (FR-004, FR-005, FR-012, FR-017). Não é estado persistido — coordenação
-// entre processos fica fora de escopo (Assumptions).
+// KPIAgent é o agente singleton por instância da aplicação: varre a fila
+// trabalho_geracao (PENDENTE sempre + FALHA por cooldown — T007) e processa
+// UM trabalho elegível por ciclo em ordem de fila, com claim atômico por
+// KPI e a sequência metas → requisitos (FR-009, FR-012, FR-017).
+// Não é estado persistido — coordenação entre processos fica fora de
+// escopo (Assumptions).
 type KPIAgent struct {
 	svc *KPIService
 	now func() time.Time
@@ -25,16 +29,23 @@ func NovoKPIAgent(svc *KPIService) *KPIAgent {
 }
 
 // Run executa o loop do agente até o context ser cancelado (FR-009:
-// encerramento limpo — o cancelamento aborta qualquer geração em voo e o
-// loop retorna sem iniciar novo processamento).
+// encerramento limpo). Antes do primeiro ciclo re-enfileira trabalhos
+// EM_PROCESSAMENTO deixados por reinício anterior (retomada — FR-011/FR-012;
+// research R14) e reage tanto ao ticker quanto ao aviso best-effort da
+// criação (contracts §3).
 func (a *KPIAgent) Run(ctx context.Context) {
+	if err := a.svc.db.ReenfileirarTrabalhosInterrompidos(); err != nil {
+		log.Printf("Erro ao reenfileirar trabalhos interrompidos: %v", err)
+	}
+
 	ticker := time.NewTicker(intervaloVarredura)
 	defer ticker.Stop()
+	aviso := a.svc.Notificador()
 
 	log.Printf("Agente de processamento iniciado (varredura a cada %v)", intervaloVarredura)
 
-	// Retomada imediata no start (FR-011): processa pendentes deixados por
-	// reinício/cancelamento anterior antes de esperar o primeiro ticker.
+	// Retomada imediata no start: processa pendentes antes de esperar o
+	// primeiro ticker (FR-011).
 	if err := a.processarCiclo(ctx); err != nil {
 		log.Printf("Erro no ciclo inicial do agente: %v", err)
 	}
@@ -48,73 +59,73 @@ func (a *KPIAgent) Run(ctx context.Context) {
 			if err := a.processarCiclo(ctx); err != nil {
 				log.Printf("Erro no ciclo do agente: %v", err)
 			}
+		case <-aviso:
+			// Criação enfileirou novos trabalhos: varre sem esperar o
+			// ticker (sinais descartados são recuperados no próximo tick).
+			if err := a.processarCiclo(ctx); err != nil {
+				log.Printf("Erro no ciclo do agente: %v", err)
+			}
 		}
 	}
 }
 
-// processarCiclo executa uma varredura: seleciona candidatos (filtros
-// parametrizados no banco), aplica a regra pura de elegibilidade (cooldown
-// 15 min / 24 h — FR-006) e processa sequencialmente por data_criacao ASC
-// com claim por KPI (FR-017). Chamadas ao Ollama nunca são paralelas para
-// o mesmo registro (SC-010) nem entre si (processamento sequencial).
+// processarCiclo varre a fila e processa UM trabalho elegível por ciclo
+// (FR-012), em ordem de fila (data_criacao ASC), com claim por KPI
+// (FR-017) e a regra pura de sequência metas → requisitos (FR-009).
+// Chamadas ao Ollama nunca são paralelas para o mesmo registro (SC-010).
 func (a *KPIAgent) processarCiclo(ctx context.Context) error {
-	pendentes, err := a.svc.db.ListarPendentesParaProcessamento()
+	trabalhos, err := a.svc.db.ListarTrabalhosPendentes()
 	if err != nil {
-		return fmt.Errorf("erro ao listar KPIs pendentes: %w", err)
+		return fmt.Errorf("erro ao listar trabalhos de geração: %w", err)
 	}
 
+	ponteiros := make([]*models.TrabalhoGeracao, len(trabalhos))
+	for i := range trabalhos {
+		ponteiros[i] = &trabalhos[i]
+	}
+	metasDoKPI := filtrarMetas(ponteiros)
 	agora := a.now()
-	for _, kpi := range pendentes {
+
+	for _, t := range ponteiros {
 		// Cancelamento (shutdown): não inicia novo processamento (FR-009).
 		if ctx.Err() != nil {
 			return nil
 		}
-		if !Elegivel(kpi.Status, kpi.TentativasFalha, dataOuZero(kpi.DataUltimaTentativa), agora) {
+		if !ElegivelTrabalho(t, agora, metasDoKPI) {
 			continue
 		}
-		if !TryClaim(uint32(kpi.ID)) {
+		if !TryClaim(uint32(t.KPIID)) {
 			// Claim ocupado (geração manual em andamento) — pula (FR-017).
 			continue
 		}
-		a.processarKPI(ctx, kpi.ID)
+		a.processarTrabalho(ctx, t)
+		// FR-012: um trabalho por ciclo — o REQUISITO só roda no ciclo
+		// seguinte, após a projeção de status das metas.
+		break
 	}
 	return nil
 }
 
-// processarKPI executa a geração de um KPI com o claim já adquirido,
-// liberando-o em todas as saídas (sucesso, falha ou cancelamento).
-func (a *KPIAgent) processarKPI(ctx context.Context, kpiID uint) {
-	defer Release(uint32(kpiID))
-
-	kpi, err := a.svc.db.GetKPIWithIndicador(kpiID)
-	if err != nil {
-		log.Printf("Agente: não foi possível carregar o KPI %d: %v", kpiID, err)
-		return
-	}
-
-	reqs, err := a.svc.generateRequirementsFromKPI(ctx, kpi)
-	if err != nil {
-		if ctx.Err() != nil {
-			// Cancelamento de shutdown não é falha de negócio: sem
-			// incremento de tentativas — a retomada acontece no próximo
-			// start (FR-011).
-			log.Printf("Agente: geração do KPI %d cancelada", kpiID)
-			return
+// filtrarMetas devolve os trabalhos META do sweep: ElegivelTrabalho usa o
+// conjunto para manter REQUISITO bloqueado enquanto metas não concluírem
+// (FR-009). Trabalhos de outros KPIs são filtrados na regra pura.
+func filtrarMetas(trabalhos []*models.TrabalhoGeracao) []*models.TrabalhoGeracao {
+	var metas []*models.TrabalhoGeracao
+	for _, t := range trabalhos {
+		if t != nil && t.Tipo == models.TrabalhoTipoMeta {
+			metas = append(metas, t)
 		}
-		motivo := "Falha ao gerar requisitos: " + err.Error()
-		if regErr := a.svc.db.RegistrarFalhaGeracao(kpiID, motivo); regErr != nil {
-			log.Printf("Agente: erro ao registrar falha do KPI %d: %v", kpiID, regErr)
-			return
-		}
-		log.Printf("Agente: KPI %d → FALHA (%s)", kpiID, motivo)
-		return
 	}
+	return metas
+}
 
-	if err := a.svc.finalizarSucesso(kpiID, reqs); err != nil {
-		log.Printf("Agente: erro ao concluir geração do KPI %d: %v", kpiID, err)
-		return
+// processarTrabalho executa a etapa com o claim já adquirido, liberando-o
+// em todas as saídas (sucesso, falha ou cancelamento — FR-017).
+func (a *KPIAgent) processarTrabalho(ctx context.Context, t *models.TrabalhoGeracao) {
+	defer Release(uint32(t.KPIID))
+	if err := a.svc.ExecutarEtapa(ctx, t); err != nil {
+		log.Printf("Agente: etapa %s do KPI %d falhou: %v", t.Tipo, t.KPIID, err)
 	}
-	log.Printf("Agente: KPI %d → PROCESSADO", kpiID)
 }
 
 // dataOuZero converte o ponteiro de data da última tentativa para o valor

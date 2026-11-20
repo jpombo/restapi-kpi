@@ -1,6 +1,6 @@
-# Contracts — Contratos de fronteira e condicionais de erro
+# Contratos — Contratos de fronteira e condicionais de erro
 
-**Feature**: 002-unit-test-coverage | **Data**: 2026-11-08
+**Feature**: 002-unit-test-coverage | **Data**: 08/11/2026
 
 Fonte da verdade: `handlers/kpi_handler.go` (status/mensagens) e
 `ollama/client.go` (fronteira externa). Este inventário é a base dos testes de

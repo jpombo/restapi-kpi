@@ -34,18 +34,57 @@ func TestFormatDataHoraPTBR_ConverteParaSaoPaulo(t *testing.T) {
 	}
 }
 
+// FR-022 — o ano de criação é apurado no fuso America/Sao_Paulo, o mesmo
+// usado na apresentação de created_at (Constituição VI): um instante
+// logo após a meia-noite de 01/01 no UTC ainda pertence ao ano anterior
+// em SP.
+func TestAnoEmSP_UsaFusoDeSaoPaulo(t *testing.T) {
+	utc := time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC) // 31/12/2026 22:00 em SP
+	if got := AnoEmSP(utc); got != 2026 {
+		t.Errorf("AnoEmSP(01/01/2027 01:00 UTC) = %d, esperado 2026", got)
+	}
+
+	sp := spCarrega(t)
+	local := time.Date(2026, 3, 10, 9, 0, 0, 0, sp)
+	if got := AnoEmSP(local); got != 2026 {
+		t.Errorf("AnoEmSP(10/03/2026 09:00 SP) = %d, esperado 2026", got)
+	}
+}
+
+// FR-022 — o prefixo de ano do periodo_referencia AAAA-MM é realinhado ao
+// ano de criação; períodos fora do formato ficam inalterados.
+func TestRealinharAnoPeriodo_TrocaPrefixoAno(t *testing.T) {
+	casos := []struct {
+		periodo  string
+		ano      uint
+		esperado string
+	}{
+		{"2023-07", 2026, "2026-07"},
+		{"2023-12", 2026, "2026-12"},
+		{"2026-01", 2026, "2026-01"}, // já coerente
+		{"MENSAL", 2026, "MENSAL"},   // fora do formato AAAA-MM
+		{"2023", 2026, "2023"},       // sem sufixo "-MM"
+		{"ABCD-07", 2026, "ABCD-07"}, // prefixo não numérico
+		{"", 2026, ""},
+	}
+	for _, c := range casos {
+		if got := RealinharAnoPeriodo(c.periodo, c.ano); got != c.esperado {
+			t.Errorf("RealinharAnoPeriodo(%q, %d) = %q, esperado %q",
+				c.periodo, c.ano, got, c.esperado)
+		}
+	}
+}
+
 // T044 — created_at serializado no padrão PT-BR (e não RFC3339), preservando
 // os demais campos do DTO (Constituição I — shape definido em models/).
 func TestKPIResponse_MarshalJSON_CreatedAtPTBR(t *testing.T) {
 	sp := spCarrega(t)
 	kpi := KPIResponse{
-		ID:            42,
-		Nome:          "KPI Teste",
-		IndicadorID:   1,
-		TipoMeta:      "MAIOR",
-		Periodicidade: "MENSAL",
-		CreatedAt:     time.Date(2026, 11, 13, 10, 0, 0, 0, sp),
-		Status:        StatusCriado,
+		ID:          42,
+		Nome:        "KPI Teste",
+		IndicadorID: 1,
+		CreatedAt:   time.Date(2026, 11, 13, 10, 0, 0, 0, sp),
+		Status:      StatusCriado,
 	}
 
 	b, err := json.Marshal(kpi)
@@ -102,11 +141,11 @@ func TestCompleteKPIResponse_MarshalJSON_HerdaCreatedAtPTBR(t *testing.T) {
 	}
 }
 
-// T046 — os tipos nomeados preservam o shape JSON do contrato (round-trip
-// da resposta do Ollama em docs/endpoints.md §5).
+// T046/T039 — os tipos nomeados preservam o shape JSON do contrato (round-trip
+// da resposta do Ollama em docs/endpoints.md §5); `kpi_analisado` foi
+// removido (FR-016) e não pode voltar no round-trip.
 func TestGeneratedRequirements_RoundTrip_TiposNomeados(t *testing.T) {
 	entrada := `{
-		"kpi_analisado": {"id":10,"nome":"KPI","tipo_meta":"MAIOR","periodicidade":"MENSAL"},
 		"requisitos_tecnicos": [{"codigo":"REQ-001","titulo":"T","descricao":"D","prioridade":"ALTA","complexidade_estimada":"MEDIA"}],
 		"requisitos_nao_funcionais": [{"codigo":"REQ-NF-001","titulo":"T2","descricao":"D2","categoria":"SEGURANCA","prioridade":"MEDIA","complexidade_estimada":"BAIXA"}],
 		"metas_sugeridas": [{"periodo_referencia":"2026-01","tipo_meta":"MAIOR","valor":"10","observacao":"o"}],
@@ -123,9 +162,6 @@ func TestGeneratedRequirements_RoundTrip_TiposNomeados(t *testing.T) {
 	if len(reqs.RequisitosNaoFuncionais) != 1 || reqs.RequisitosNaoFuncionais[0].Categoria != "SEGURANCA" {
 		t.Errorf("tipos nomeados: não funcionais divergentes: %+v", reqs.RequisitosNaoFuncionais)
 	}
-	if reqs.KPIAnalisado.ID != 10 {
-		t.Errorf("kpi_analisado id = %d, esperado 10", reqs.KPIAnalisado.ID)
-	}
 
 	out, err := json.Marshal(&reqs)
 	if err != nil {
@@ -139,6 +175,9 @@ func TestGeneratedRequirements_RoundTrip_TiposNomeados(t *testing.T) {
 		if _, ok := payload[chave]; !ok {
 			t.Errorf("chave %q ausente após round-trip: %s", chave, out)
 		}
+	}
+	if _, ok := payload["kpi_analisado"]; ok {
+		t.Errorf("kpi_analisado removido (FR-016) reapareceu no round-trip: %s", out)
 	}
 }
 

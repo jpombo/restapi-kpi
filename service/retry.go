@@ -19,15 +19,65 @@ func Cooldown(tentativas uint) time.Duration {
 // Elegivel responde se o varredor do agente deve tentar processar o KPI dado
 // o seu status de processamento (regra pura, data-model §2):
 //   - CRIADO: sempre elegível (retomada, FR-011);
-//   - FALHA: elegível quando now >= dataUltimaTentativa + Cooldown(tentativas);
-//   - PROCESSADO e status desconhecido: nunca elegível para o agente.
+//   - Falha Metas / Falha Requisitos (estado falho da etapa — T004): elegível
+//     quando now >= dataUltimaTentativa + Cooldown(tentativas);
+//   - PROCESSADO, EM_PROCESSAMENTO e status desconhecido: nunca elegível.
 func Elegivel(status string, tentativas uint, dataUltimaTentativa, now time.Time) bool {
 	switch status {
 	case models.StatusCriado:
 		return true
-	case models.StatusFalha:
+	case models.StatusFalhaMetas, models.StatusFalhaRequisitos:
 		return !now.Before(dataUltimaTentativa.Add(Cooldown(tentativas)))
 	default:
 		return false
 	}
+}
+
+// ElegivelTrabalho avalia as regras puras de elegibilidade de um trabalho da
+// fila `trabalho_geracao` para o varredor do agente (FR-009/FR-017; research
+// R4; data-model §5.2), sem I/O:
+//   - etapa: PENDENTE é sempre elegível; FALHA é elegível quando
+//     agora >= dataUltimaTentativa + Cooldown(tentativas) (mesma política de
+//     15 min/24 h do KPI); EM_PROCESSAMENTO e CONCLUIDO nunca são elegíveis;
+//   - sequência: um REQUISITO só é elegível quando não existe trabalho META
+//     do mesmo KPI em PENDENTE, EM_PROCESSAMENTO ou FALHA (metas→requisitos).
+//
+// `metasDoKPI` são os trabalhos META do mesmo KPI (restringidos pelo chamador;
+// metas de outros KPIs são ignoradas). Para um trabalho META a sequência não
+// se aplica — passe nil.
+func ElegivelTrabalho(t *models.TrabalhoGeracao, agora time.Time, metasDoKPI []*models.TrabalhoGeracao) bool {
+	if t == nil {
+		return false
+	}
+
+	switch t.Status {
+	case models.TrabalhoPendente:
+		// sempre elegível por etapa
+	case models.TrabalhoFalha:
+		if agora.Before(dataOuZero(t.DataUltimaTentativa).Add(Cooldown(t.TentativasFalha))) {
+			return false
+		}
+	default:
+		return false
+	}
+
+	if t.Tipo == models.TrabalhoTipoRequisito && temMetaAberta(t.KPIID, metasDoKPI) {
+		return false
+	}
+	return true
+}
+
+// temMetaAberta responde se existe algum trabalho META (do mesmo kpiID) em
+// PENDENTE, EM_PROCESSAMENTO ou FALHA — a etapa de metas ainda não concluiu.
+func temMetaAberta(kpiID uint, metas []*models.TrabalhoGeracao) bool {
+	for _, m := range metas {
+		if m == nil || m.KPIID != kpiID {
+			continue
+		}
+		switch m.Status {
+		case models.TrabalhoPendente, models.TrabalhoEmProcessamento, models.TrabalhoFalha:
+			return true
+		}
+	}
+	return false
 }
