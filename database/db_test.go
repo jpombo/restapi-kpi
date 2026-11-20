@@ -9,6 +9,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 
+	"kpi-requirement-generator/config"
 	"kpi-requirement-generator/models"
 )
 
@@ -666,5 +667,32 @@ func TestSaveRequisito_ComDedup_NuncaDuplicaLinha(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("duplicidade ignorada não pode virar erro: %v", err)
+	}
+}
+
+// BL-0009 (corrigido): Ping inacessível → erro propagado e conexão fechada
+// antes de retornar (handle não fica órfão). O caminho de erro do NewDB é
+// exercitado com host/porta recusados.
+func TestNewDB_PingFalha_PropagaErro(t *testing.T) {
+	cfg := &config.Config{
+		DBUser:     "restkpi",
+		DBPassword: "x",
+		DBHost:     "127.0.0.1",
+		DBPort:     1, // porta fechada → connection refused no Ping
+		DBName:     "restmetas",
+	}
+
+	db, err := NewDB(cfg)
+	if err == nil {
+		if db != nil {
+			_ = db.Close()
+		}
+		t.Fatal("esperava erro de Ping com host/porta inacessíveis")
+	}
+	if db != nil {
+		t.Errorf("NewDB não deveria devolver handle em caso de erro: %+v", db)
+	}
+	if !strings.Contains(err.Error(), "pingar banco") {
+		t.Errorf("erro deveria citar o Ping, obteve: %v", err)
 	}
 }

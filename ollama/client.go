@@ -191,7 +191,8 @@ func (c *Client) GenerateRequirementsWithProgress(kpiJSON string) (string, error
 	resp, err := c.HTTPClient.Post(url, "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
 		log.Printf("[Ollama] Erro após %v: %v", time.Since(startTime), err)
-		return "", err
+		// BL-0015: prefixo reconhecível igual às demais variantes.
+		return "", fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}
 	defer resp.Body.Close()
 

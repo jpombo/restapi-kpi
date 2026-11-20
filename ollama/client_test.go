@@ -234,6 +234,24 @@ func TestGenerateRequirementsWithProgress_StatusErro(t *testing.T) {
 	}
 }
 
+// BL-0015 (corrigido): falha de transporte embrulhada com o mesmo prefixo
+// das demais variantes ("erro ao chamar Ollama").
+func TestGenerateRequirementsWithProgress_ErroTransporteComContexto(t *testing.T) {
+	// servidor fechado antes da chamada → dial falha
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+
+	client := NewClient(url, "llama3")
+	_, err := client.GenerateRequirementsWithProgress("{}")
+	if err == nil {
+		t.Fatal("esperava erro de transporte")
+	}
+	if !strings.Contains(err.Error(), "erro ao chamar Ollama") {
+		t.Errorf("erro deveria ter prefixo 'erro ao chamar Ollama', obteve: %v", err)
+	}
+}
+
 func TestGenerateRequirementsWithProgress_Sucesso(t *testing.T) {
 	var got GenerateRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

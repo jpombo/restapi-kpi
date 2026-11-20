@@ -30,6 +30,9 @@ func NewDB(cfg *config.Config) (*DB, error) {
 	}
 
 	if err = conn.Ping(); err != nil {
+		// BL-0009: sql.Open já colocou o sql.DB em execução — fechar antes
+		// de propagar evita handle/goroutine órfã por inicialização falhada.
+		_ = conn.Close()
 		return nil, fmt.Errorf("erro ao pingar banco: %w", err)
 	}
 

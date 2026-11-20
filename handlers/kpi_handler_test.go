@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -534,7 +535,7 @@ func TestGetKPI_IDInvalido(t *testing.T) {
 func TestGetKPI_NaoEncontrado(t *testing.T) {
 	fake := &fakeKPIProvider{
 		getFn: func(id uint) (*models.KPI, []models.Meta, error) {
-			return nil, nil, errors.New("sql: no rows in result set")
+			return nil, nil, sql.ErrNoRows
 		},
 	}
 	h := NewKPIHandler(fake).GetKPI
@@ -547,6 +548,30 @@ func TestGetKPI_NaoEncontrado(t *testing.T) {
 	msg, _ := body["error"].(string)
 	if !strings.Contains(msg, "KPI não encontrado:") {
 		t.Errorf("erro deveria ter prefixo 'KPI não encontrado:', obteve %q", msg)
+	}
+}
+
+// BL-0010 (corrigido): falha de driver/timeout NÃO pode virar 404 —
+// indisponibilidade do banco é 500 e aparece nas métricas de 5xx.
+func TestGetKPI_FalhaDriver_500(t *testing.T) {
+	fake := &fakeKPIProvider{
+		getFn: func(id uint) (*models.KPI, []models.Meta, error) {
+			return nil, nil, errors.New("dial tcp 127.0.0.1:3306: connect: connection refused")
+		},
+	}
+	h := NewKPIHandler(fake).GetKPI
+	rec := doRequest(t, h, http.MethodGet, "", map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("esperava 500, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	msg, _ := body["error"].(string)
+	if !strings.Contains(msg, "Erro ao buscar KPI:") {
+		t.Errorf("erro deveria ter prefixo 'Erro ao buscar KPI:', obteve %q", msg)
+	}
+	if strings.Contains(msg, "KPI não encontrado") {
+		t.Errorf("falha de driver não pode ser tratada como não encontrado: %q", msg)
 	}
 }
 

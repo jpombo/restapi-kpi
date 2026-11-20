@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,7 +88,15 @@ func (h *KPIHandler) GetKPI(w http.ResponseWriter, r *http.Request) {
 
 	kpi, metas, err := h.kpiService.GetKPIWithMetas(uint(id))
 	if err != nil {
-		respondWithError(w, http.StatusNotFound, "KPI não encontrado: "+err.Error())
+		// BL-0010: só sql.ErrNoRows é "não encontrado"; falha de driver/
+		// timeout é 500 — senão indisponibilidade do banco vira 404 e some
+		// das métricas de erro 5xx.
+		if errors.Is(err, sql.ErrNoRows) {
+			respondWithError(w, http.StatusNotFound, "KPI não encontrado: "+err.Error())
+			return
+		}
+		respondWithError(w, http.StatusInternalServerError,
+			"Erro ao buscar KPI: "+err.Error())
 		return
 	}
 

@@ -5,7 +5,8 @@
 > coleção de validação derivam dele.
 
 **Base URL**: `http://localhost:8080/api/v1` · **Content-Type**:
-`application/json` (respostas, por middleware global).
+`application/json` nas respostas do serviço (setado em `respondWithJSON`/
+`respondWithError`; erros 404/405 do próprio mux saem em texto puro — BL-0014).
 
 Todas as mensagens de erro e observações estão em PT-BR; valores de data/hora
 exibidos (inclusive os campos das respostas `created_at` e `timestamp`) no
@@ -170,7 +171,8 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 |--------|--------|
 | **200 OK** | KPI encontrado (com lista de metas) |
 | **400 Bad Request** | `id` não numérico (`"ID inválido"`) |
-| **404 Not Found** | KPI inexistente (`"KPI não encontrado: ..."`) |
+| **404 Not Found** | KPI inexistente (`"KPI não encontrado: ..."` — apenas `sql.ErrNoRows`) |
+| **500 Internal Server Error** | falha de leitura/driver/timeout ao buscar o KPI (`"Erro ao buscar KPI: ..."`) — indisponibilidade do banco **não** vira 404 |
 
 > `kpi.objetivo` sempre presente (FR-018) — é a base que orquestrou as
 > gerações; `kpi.status` reflete a etapa (`Gerando Metas`/`Falha Metas`/

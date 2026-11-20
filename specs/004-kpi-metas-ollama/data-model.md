@@ -104,7 +104,7 @@ Ciclo de vida do trabalho: `PENDENTE → EM_PROCESSAMENTO → CONCLUIDO | FALHA`
 | Struct | Mudança |
 |--------|---------|
 | `KPI` | −`TipoMeta`, −`Periodicidade`, −`FormulaCalculo`, −`UnidadeMedidaKPI`; +`Objetivo string \`db:"objetivo"\`` |
-| `CreateKPIRequest` | −`Metas []MetaRequest`, −`FormulaCalculo`, −`UnidadeMedidaKPI`; +`Objetivo string \`json:"objetivo" validate:"required"\`` (`TipoMeta`/`Periodicidade` continuam **no payload** de entrada) |
+| `CreateKPIRequest` | −`Metas []MetaRequest`, −`FormulaCalculo`, −`UnidadeMedidaKPI`; +`Objetivo string \`json:"objetivo"\`` (sem tags `validate:` — BL-0013; validação manual no handler; `TipoMeta`/`Periodicidade` continuam **no payload** de entrada) |
 | `CreateKPIResponse` (NOVO) | `created_at` (PT-BR via helper existente), `id`, `nome`, `descricao`, `status` — exatamente 5 campos (SC-007) |
 | `GerarEstruturaRequest` (NOVO) | `id uint`, `tipo string`, `resetMetas bool`, `resetRequisitos bool`, `objetivo *string`, `tecnico *uint`, `naotecnico *uint` |
 | `GeneratedRequirements` | **−`KPIAnalisado`/`kpi_analisado`** (FR-016); demais campos inalterados |

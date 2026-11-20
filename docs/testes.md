@@ -168,10 +168,13 @@ interna. Espelho de
   `requisitos_gerados` com o conjunto vigente reconstruído do banco quando
   houver, **omitido** para KPI nunca processado (SC-009) — a lista §5.2 não
   inclui requisitos. **Não contém `kpi_analisado`** (FR-016 — campo removido).
-- **Erros**: `id` não numérico → 400 `ID inválido`; KPI inexistente → 404
-  iniciando `KPI não encontrado: ...`; falha ao ler requisitos → 500.
+- **Erros**: `id` não numérico → 400 `ID inválido`; KPI inexistente
+  (`sql.ErrNoRows`) → 404 iniciando `KPI não encontrado: ...`; falha de
+  driver/timeout → 500 `Erro ao buscar KPI: ...` (BL-0010); falha ao ler
+  requisitos → 500.
 - **Testes**: `handlers.TestGetKPI_IDInvalido`,
-  `handlers.TestGetKPI_NaoEncontrado`, `handlers.TestGetKPI_Sucesso`,
+  `handlers.TestGetKPI_NaoEncontrado`, `handlers.TestGetKPI_FalhaDriver_500`,
+  `handlers.TestGetKPI_Sucesso`,
   `handlers.TestGetKPI_ComRequisitos_ConjuntoVigente`,
   `handlers.TestGetKPI_StatusEtapa_GerandoMetas`,
   `handlers.TestGetKPI_FalhaAoBuscarRequisitos_500`,
@@ -310,22 +313,31 @@ evidências é o `.backlog` (não versionado) e a descrição do PR:
    imprimia `DB_LOCAL` (a credencial) em todo startup. Corrigido com remoção
    do log. Coberto por `config.TestLoadConfig_NaoExpoeSenhaEmLog`.
 
-Defeitos menores (P3) descobertos na mesma análise estão registrados como
-`status: aberto` em `.backlog` (BL-0007 … BL-0015) e não afetam a suíte.
+Defeitos P3 da análise de 11/11/2026 (BL-0007 … BL-0015): todos tratados em
+20/11/2026 — BL-0008/0011 obsoletos ou extintos pela 004, BL-0012 corrigido na
+003, e BL-0007/0009/0010/0013/0014/0015 corrigidos com testes regressivos
+(`config.TestLoadConfig_ValorNaoNumericoUsaDefaultComAviso`,
+`database.TestNewDB_PingFalha_PropagaErro`,
+`handlers.TestGetKPI_FalhaDriver_500`,
+`routes.TestRotaInexistente_ContentTypeNaoEJSON`,
+`routes.TestMetodoNaoPermitido_ContentTypeNaoEJSON`,
+`ollama.TestGenerateRequirementsWithProgress_ErroTransporteComContexto`);
+registro durável em `.backlog` (não versionado).
 
 ## 7. Estrutura dos arquivos de teste
 
 | Arquivo | Papel |
 |---------|-------|
-| `config/config_test.go` | carga de configuração: `TestLoadConfig_NaoExpoeSenhaEmLog`, `TestLoadConfig_FallbackModelVersionado`, `TestLoadConfig_PrecedenciaEnvSobreFallback`, `TestLoadConfig_PrecedenciaProcessoSobreArquivos`, `TestLoadConfig_EnvInvalidoUsaFallback`, `TestLoadConfig_AvisaQuandoModelAusente` |
+| `config/config_test.go` | carga de configuração: `TestLoadConfig_NaoExpoeSenhaEmLog`, `TestLoadConfig_FallbackModelVersionado`, `TestLoadConfig_PrecedenciaEnvSobreFallback`, `TestLoadConfig_PrecedenciaProcessoSobreArquivos`, `TestLoadConfig_EnvInvalidoUsaFallback`, `TestLoadConfig_AvisaQuandoModelAusente`, `TestLoadConfig_ValorNaoNumericoUsaDefaultComAviso`, `TestLoadConfig_ValorNumericoValidoSemAviso` |
+| `routes/route_test.go` | Content-Type em 404/405 do mux e em respostas do serviço (BL-0014) |
 | `service/fakes_test.go` | dublê `RequirementGenerator` com gatilhos independentes por etapa (metas/requisitos) + fábrica sqlmock |
 | `service/kpi_service_test.go` | regras RN-01…RN-07, RN-08, RN-12-base + pipeline 004: criação enfileira 2 trabalhos, transações de etapa (RN-17), Gerar Estrutura (RN-19), prompt/parse de metas (RN-20), coerência de datas (RN-23/FR-022); infra `TestMain` (log silenciado) e fixture `TestReqsJSONValido` |
 | `service/dedup_test.go` | anti-duplicidade de metas/requisitos e merge com existentes (RN-18; FR-021) |
 | `service/retry_test.go` | elegibilidade/cooldown puros de KPI e de trabalho por etapa (RN-16; FR-006/FR-009/FR-013/FR-017) |
 | `service/claims_test.go` | claims em memória: aquisição, liberação, concorrência (RN-16; FR-017) |
 | `service/agent_test.go` | ciclo do agente: sequência metas→requisitos, um trabalho por ciclo, falha interrompe, retomada, cancelamento (RN-15/RN-22; FR-009/FR-011/FR-012) |
-| `database/db_test.go` | RN-14 — queries parametrizadas e propagação de erro + colunas novas, fila `trabalho_geracao`, transação por etapa e dedup (T010/T049) |
-| `handlers/kpi_handler_test.go` | RN-13 + contratos §5.1–§5.5 com dublê `KPIProvider` (criação de 5 campos, Gerar Estrutura, consultas com `objetivo`) |
+| `database/db_test.go` | RN-14 — queries parametrizadas e propagação de erro + colunas novas, fila `trabalho_geracao`, transação por etapa, dedup (T010/T049) e NewDB/Ping (BL-0009) |
+| `handlers/kpi_handler_test.go` | RN-13 + contratos §5.1–§5.5 com dublê `KPIProvider` (criação de 5 campos, Gerar Estrutura, consultas com `objetivo`) + 404/500 do GET por ID (BL-0010) |
 | `models/models_test.go` | data/hora PT-BR da Constituição VI: `TestFormatDataHoraPTBR_ConverteParaSaoPaulo`, `TestKPIResponse_MarshalJSON_CreatedAtPTBR`, `TestCompleteKPIResponse_MarshalJSON_HerdaCreatedAtPTBR` + round-trip e omitempty de `GeneratedRequirements` (`TestGeneratedRequirements_RoundTrip_TiposNomeados`, `TestGeneratedRequirements_MarshalJSON_OmiteConjuntosVazios`) + fuso/realinhamento de ano (RN-23/FR-022: `TestAnoEmSP_UsaFusoDeSaoPaulo`, `TestRealinharAnoPeriodo_TrocaPrefixoAno`) |
 | `ollama/client_test.go` | contrato §5.6 com `httptest` (requisitos, metas, streaming e cancelamento de ctx) |
 

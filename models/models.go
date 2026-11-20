@@ -233,12 +233,14 @@ type MetasRequest struct {
 // DTO para receber KPI via JSON (criação — sem metas[]: o pipeline é
 // assíncrono via trabalho_geracao; FR-001/FR-007). A validação de
 // `objetivo` é manual no handler (T015/T022 — sem lib de validação).
+// BL-0013: sem tags `validate:` — não há biblioteca de validação; as tags
+// seriam metadado morto (a validação real é validateRequest no handler).
 type CreateKPIRequest struct {
-	Nome          string  `json:"nome" validate:"required"`
+	Nome          string  `json:"nome"`
 	Descricao     *string `json:"descricao"`
-	IndicadorID   uint    `json:"indicador_id" validate:"required"`
-	TipoMeta      string  `json:"tipo_meta" validate:"required"`
-	Periodicidade string  `json:"periodicidade" validate:"required"`
+	IndicadorID   uint    `json:"indicador_id"`
+	TipoMeta      string  `json:"tipo_meta"`
+	Periodicidade string  `json:"periodicidade"`
 	Objetivo      string  `json:"objetivo"`
 }
 
