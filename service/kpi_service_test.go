@@ -928,6 +928,33 @@ func TestPromptMetas_SemTrabalhoUsaKPI(t *testing.T) {
 	}
 }
 
+// RN-24 — a etapa REQUISITO embute a instrução do shape JSON no próprio
+// prompt (espelho de instrucaoMetas): modelos de base sem system prompt
+// customizado (ex.: llama3.1:8b via OLLAMA_MODEL) respondem prosa e quebram
+// o parse sem essa instrução.
+func TestGerarRequisitos_PromptContemInstrucaoDeFormatoJSON(t *testing.T) {
+	gen := newFakeGenerator(
+		`{"requisitos_tecnicos":[],"requisitos_nao_funcionais":[]}`, nil)
+	svc := NewKPIService(nil, gen)
+	kpi := &models.KPI{ID: 7, Nome: "KPI Teste", Objetivo: "Objetivo do KPI"}
+
+	if _, err := svc.gerarRequisitos(context.Background(), kpi, nil); err != nil {
+		t.Fatalf("gerarRequisitos falhou: %v", err)
+	}
+
+	prompt := gen.lastReqPrompt
+	if !strings.Contains(prompt, "requisitos_tecnicos") ||
+		!strings.Contains(prompt, "requisitos_nao_funcionais") {
+		t.Errorf("prompt deveria instruir o shape JSON de requisitos: %q", prompt)
+	}
+	if !strings.Contains(prompt, `"objetivo"`) {
+		t.Errorf("prompt deveria manter o JSON do KPI: %q", prompt)
+	}
+	if !strings.Contains(prompt, "Seguranca") {
+		t.Errorf("prompt deveria listar as categorias do catálogo: %q", prompt)
+	}
+}
+
 func TestParseMetasResponse_TextoAoRedorETolerado(t *testing.T) {
 	svc := &KPIService{}
 	resposta := "Aqui estão as metas:\n" + metasJSON + "\nEspero que ajude!"

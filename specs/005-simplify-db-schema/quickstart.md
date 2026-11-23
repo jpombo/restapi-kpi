@@ -94,3 +94,10 @@ Execução completa de §1–§7 em ambiente local (MySQL 8.4.13, Ollama com
 | §5 Gerar Estrutura | 400 (`ID inválido`), 404 (`KPI não encontrado: 999999`) e ack 200 de exatamente 6 campos — contrato inalterado; timestamps `dd/mm/yyyy HH:mm` | ✓ PASS |
 | §6 Coleção Postman (newman 6.2.3) | 16 requests / 40 asserções / **0 falhas**; GET por ID isolado contra KPI `PROCESSADO` com 8 asserções (incluindo as 3 novas: sem `ano`, domínio de `tipo_meta_realizado`, grafia de `categoria`) | ✓ PASS |
 | §7 Documental | 7/7 itens marcados acima | ✓ PASS |
+
+**Revalidação pós-troca de modelo (23/11/2026, `llama3.1:8b` + instrução de
+JSON no código)**: pipeline reexecutado com `OLLAMA_MODEL=llama3.1:8b`
+(modelo base, sem `Modelfile`) e `OLLAMA_TIMEOUT=1200` — KPI 4 retomado de
+`Falha Requisitos` → `PROCESSADO` em ~6 min: 3 RT + 2 RNF (categorias
+`Seguranca`/`Confiabilidade`, grafia do catálogo) e 3 metas
+`2026-01`…`2026-03` (`META_PERCENTUAL`) ✓ PASS.

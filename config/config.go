@@ -42,7 +42,7 @@ func LoadConfig() *Config {
 	// Garantir que a variável de ambiente seja lida. BL-0007: valor não
 	// numérico não pode virar 0 silenciosamente — default + aviso em log.
 	dbPort := getEnvInt("DB_PORT", 300)
-	ollamaTimeout := getEnvInt("OLLAMA_TIMEOUT", 600)
+	ollamaTimeout := getEnvInt("OLLAMA_TIMEOUT", 1200)
 
 	cfg := &Config{
 		DBHost:        getEnv("DB_HOST", ""),

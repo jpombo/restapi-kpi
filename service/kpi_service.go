@@ -582,6 +582,34 @@ func inserirRequisitoTx(tx *sql.Tx, r *models.RequisitoKPI) error {
 	return nil
 }
 
+// instrucaoRequisitos é a orientação em PT-BR enviada ao Ollama na etapa de
+// requisitos, fixando o shape JSON `requisitos_tecnicos`/`requisitos_nao_
+// funcionais` e a grafia do catálogo em `categoria` (FR-003/FR-011; research
+// R9). Espelho de instrucaoMetas: sem system prompt de modelo customizado,
+// a instrução precisa estar no prompt — modelos de base (ex.: llama3.1:8b)
+// respondem prosa e quebram o parse sem ela.
+const instrucaoRequisitos = "Você é um especialista em engenharia de requisitos de software. " +
+	"Gere requisitos coerentes com o objetivo e o indicador do KPI informado. " +
+	"Responda SOMENTE com JSON no formato " +
+	`{"requisitos_tecnicos":[...],"requisitos_nao_funcionais":[...]}` +
+	", sem texto adicional. Cada requisito contém codigo (string, ex.: RT-001 " +
+	"ou RNF-001), titulo, descricao, prioridade (ALTA|MEDIA|BAIXA) e " +
+	"complexidade_estimada (ALTA|MEDIA|BAIXA); cada requisito não funcional " +
+	"inclui ainda categoria com um dos valores do catálogo (grafia exata): " +
+	"Seguranca, Desempenho, Confiabilidade, Usabilidade, Portabilidade, " +
+	"Manutenibilidade, Compatibilidade. Não inclua kpi_analisado nem " +
+	"metas_sugeridas na resposta."
+
+// promptRequisitos monta o payload da etapa REQUISITO: instrução de shape
+// JSON seguida do JSON do KPI (mesma estratégia de promptMetas).
+func promptRequisitos(req *models.KPIRequest) (string, error) {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return "", fmt.Errorf("erro ao serializar KPI: %w", err)
+	}
+	return instrucaoRequisitos + "\n\n" + string(b), nil
+}
+
 // gerarRequisitos prepara os dados e chama o Ollama na etapa de
 // requisitos. O payload carrega o objetivo (snapshot do trabalho quando
 // presente — FR-007) e os limites opcionais tecnico/naotecnico da etapa
@@ -614,15 +642,15 @@ func (s *KPIService) gerarRequisitos(ctx context.Context, kpi *models.KPI, t *mo
 		kpiRequest.Naotecnico = t.Naotecnico
 	}
 
-	kpiJSON, err := json.Marshal(kpiRequest)
+	prompt, err := promptRequisitos(kpiRequest)
 	if err != nil {
-		return nil, fmt.Errorf("erro ao serializar KPI: %w", err)
+		return nil, err
 	}
 
-	log.Printf("Enviando para Ollama: %s", string(kpiJSON))
+	log.Printf("Enviando para Ollama: %s", prompt)
 
 	// Chamar Ollama com timeout maior
-	response, err := s.ollamaClient.GenerateRequirements(ctx, string(kpiJSON))
+	response, err := s.ollamaClient.GenerateRequirements(ctx, prompt)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}
