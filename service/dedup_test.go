@@ -6,43 +6,44 @@ import (
 	"kpi-requirement-generator/models"
 )
 
-// --- T008: helper de anti-duplicidade (FR-021, research R6, data-model §5.5) ---
+// --- T018/US2: identidade de meta APENAS por periodo_referencia (FR-006/
+// FR-007; research R5) — sem o campo `ano` na identidade nem nos fixtures ---
 
-func TestDedupMetas_DuplicatasPorAnoPeriodoRemovidas(t *testing.T) {
+func TestDedupMetas_DuplicatasPorPeriodoRemovidas(t *testing.T) {
 	novas := []models.Meta{
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M1")},
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M1")}, // duplicata exata
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M2")},
-		{KPIID: 7, Ano: 2027, PeriodoReferencia: strPtr("M1")},
-	}
-
-	mescladas := DedupMetas(nil, novas)
-
-	if len(mescladas) != 3 {
-		t.Fatalf("DedupMetas deveria manter 3 metas distintas, obteve %d: %+v", len(mescladas), mescladas)
-	}
-	if mescladas[0].PeriodoReferencia == nil || *mescladas[0].PeriodoReferencia != "M1" {
-		t.Fatalf("primeira meta preservada deveria ser (2026, M1), obteve %+v", mescladas[0])
-	}
-	if mescladas[2].Ano != 2027 {
-		t.Fatalf("meta (2027, M1) deveria ser mantida, obteve %+v", mescladas[2])
-	}
-}
-
-func TestDedupMetas_PeriodoNuloContaNaIdentidade(t *testing.T) {
-	// Pesquisa R6: `periodo_referencia` nulo entra na identidade — duas metas do
-	// mesmo ano sem período são a mesma meta (o índice único do MySQL não
-	// colide NULLs, a aplicação precisa filtrar).
-	novas := []models.Meta{
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: nil},
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: nil},
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M1")},
+		{KPIID: 7, PeriodoReferencia: strPtr("M1")},
+		{KPIID: 7, PeriodoReferencia: strPtr("M1")}, // duplicata exata
+		{KPIID: 7, PeriodoReferencia: strPtr("M2")},
+		{KPIID: 7, PeriodoReferencia: strPtr("M1")}, // mesmo período (antes distinto só por ano) → duplicata
 	}
 
 	mescladas := DedupMetas(nil, novas)
 
 	if len(mescladas) != 2 {
-		t.Fatalf("deveria restar 2 metas (2026 sem período + 2026 M1), obteve %d: %+v", len(mescladas), mescladas)
+		t.Fatalf("DedupMetas deveria manter 2 metas distintas por período, obteve %d: %+v", len(mescladas), mescladas)
+	}
+	if mescladas[0].PeriodoReferencia == nil || *mescladas[0].PeriodoReferencia != "M1" {
+		t.Fatalf("primeira meta preservada deveria ser M1, obteve %+v", mescladas[0])
+	}
+	if mescladas[1].PeriodoReferencia == nil || *mescladas[1].PeriodoReferencia != "M2" {
+		t.Fatalf("segunda meta preservada deveria ser M2, obteve %+v", mescladas[1])
+	}
+}
+
+func TestDedupMetas_PeriodoNuloContaNaIdentidade(t *testing.T) {
+	// Pesquisa R5/R6: `periodo_referencia` nulo entra na identidade — duas
+	// metas sem período são a mesma meta (o índice único do MySQL não colide
+	// NULLs, a aplicação precisa filtrar).
+	novas := []models.Meta{
+		{KPIID: 7, PeriodoReferencia: nil},
+		{KPIID: 7, PeriodoReferencia: nil},
+		{KPIID: 7, PeriodoReferencia: strPtr("M1")},
+	}
+
+	mescladas := DedupMetas(nil, novas)
+
+	if len(mescladas) != 2 {
+		t.Fatalf("deveria restar 2 metas (sem período + M1), obteve %d: %+v", len(mescladas), mescladas)
 	}
 }
 
@@ -50,12 +51,12 @@ func TestDedupMetas_MergeComExistentesPreservaAntigosEAgregaDistintos(t *testing
 	// reset=false: existentes preservados na ordem; só o distinto é agregado
 	// (inclusive quando a nova repete um existente ou repete outra nova).
 	existentes := []models.Meta{
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M1")},
+		{KPIID: 7, PeriodoReferencia: strPtr("M1")},
 	}
 	novas := []models.Meta{
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M1")}, // já existe
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M2")}, // distinta
-		{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M2")}, // duplicata entre as novas
+		{KPIID: 7, PeriodoReferencia: strPtr("M1")}, // já existe
+		{KPIID: 7, PeriodoReferencia: strPtr("M2")}, // distinta
+		{KPIID: 7, PeriodoReferencia: strPtr("M2")}, // duplicata entre as novas
 	}
 
 	mescladas := DedupMetas(existentes, novas)
@@ -72,8 +73,8 @@ func TestDedupMetas_MergeComExistentesPreservaAntigosEAgregaDistintos(t *testing
 }
 
 func TestDedupMetas_SemDuplicatasRetornaTudoIntacto(t *testing.T) {
-	existentes := []models.Meta{{KPIID: 7, Ano: 2026, PeriodoReferencia: strPtr("M1")}}
-	novas := []models.Meta{{KPIID: 7, Ano: 2027, PeriodoReferencia: strPtr("M1")}}
+	existentes := []models.Meta{{KPIID: 7, PeriodoReferencia: strPtr("M1")}}
+	novas := []models.Meta{{KPIID: 7, PeriodoReferencia: strPtr("M2")}}
 
 	mescladas := DedupMetas(existentes, novas)
 

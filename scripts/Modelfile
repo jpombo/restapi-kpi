@@ -37,7 +37,7 @@ REGRAS OBRIGATÓRIAS:
 - Responda APENAS no formato JSON abaixo, sem texto adicional
 - Para campos vazios ou null no JSON de entrada, use valores padrão inteligentes
 - Priorize requisitos realistas e específicos para o domínio do KPI
-- Use as categorias não funcionais: PERFORMANCE, DISPONIBILIDADE, SEGURANCA, ESCALABILIDADE, USABILIDADE, CONFIABILIDADE, MANUTENIBILIDADE, AUDITABILIDADE, INTEGRIDADE
+- Use as categorias não funcionais (grafia do catálogo): Seguranca, Desempenho, Confiabilidade, Usabilidade, Portabilidade, Manutenibilidade, Compatibilidade
 
 FORMATO DE RESPOSTA OBRIGATÓRIO:
 {
@@ -61,7 +61,7 @@ FORMATO DE RESPOSTA OBRIGATÓRIO:
       "codigo": "RNF-001",
       "titulo": "Título do requisito",
       "descricao": "Descrição detalhada do requisito não funcional",
-      "categoria": "PERFORMANCE|DISPONIBILIDADE|SEGURANCA|ESCALABILIDADE|USABILIDADE|CONFIABILIDADE|MANUTENIBILIDADE|AUDITABILIDADE|INTEGRIDADE",
+      "categoria": "Seguranca|Desempenho|Confiabilidade|Usabilidade|Portabilidade|Manutenibilidade|Compatibilidade",
       "prioridade": "ALTA|MEDIA|BAIXA",
       "complexidade_estimada": "ALTA|MEDIA|BAIXA"
     }

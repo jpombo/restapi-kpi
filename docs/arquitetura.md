@@ -88,10 +88,12 @@ sequenceDiagram
   etapa falha**, após o cooldown (FR-017).
 - Reset manual (`Gerar Estrutura` com `reset=true`) re-enfileira a etapa e o
   `DELETE` do conjunto antigo acontece na transação de conclusão.
-- **Coerência de datas (FR-022)**: na conclusão da META, o `ano` de cada meta
-  é forçado ao ano de criação do KPI (fuso SP) e o prefixo de
-  `periodo_referencia` é realinhado; no merge com `reset=false`, um `DELETE`
-  prévio descarta metas existentes cujo `ano` difere do ano de criação.
+- **Coerência de período (FR-008a)**: na conclusão da META, o prefixo de ano
+  de `periodo_referencia` é realinhado ao ano de criação do KPI (fuso SP);
+  não há coluna `ano` nem `DELETE` por `ano` — no merge com `reset=false`
+  apenas as distintas por `periodo_referencia` são inseridas. Requisitos são
+  gravados com `tipo_requisito`/`categoria` como domínios textuais
+  (FR-003/FR-011) — **sem lookup em tabela de catálogo**.
 
 ### 3. Gerar Estrutura (`POST /api/v1/kpis/{id}/generate-structure`)
 

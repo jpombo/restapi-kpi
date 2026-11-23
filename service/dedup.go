@@ -6,18 +6,17 @@ import (
 	"kpi-requirement-generator/models"
 )
 
-// chaveMeta é a identidade lógica de uma meta dentro do KPI: mesmo
-// (ano, periodo_referencia) — FR-021, data-model §5.5. `periodo_referencia`
+// chaveMeta é a identidade lógica de uma meta dentro do KPI: apenas
+// `periodo_referencia` (FR-006/FR-007; research R5). `periodo_referencia`
 // nulo entra na identidade como vazio (a aplicação filtra o que o índice
 // único do MySQL não colide: research R6).
 type chaveMeta struct {
-	ano     uint
 	periodo string
 }
 
 // DedupMetas mescla as metas novas às existentes preservando a identidade
-// lógica (ano, periodo_referencia) dentro do KPI — regra principal de
-// anti-duplicidade (FR-021). Com reset=false o chamador passa os existentes:
+// lógica (periodo_referencia) dentro do KPI — regra principal de
+// anti-duplicidade (FR-007). Com reset=false o chamador passa os existentes:
 // eles são preservados na ordem e apenas as novas distintas são agregadas
 // (data-model §5.5). Regra pura, sem I/O; registra em PT-BR o total de
 // novas descartadas como duplicatas (existentes repetidos legados são
@@ -28,7 +27,7 @@ func DedupMetas(existentes, novas []models.Meta) []models.Meta {
 	descartadas := 0
 
 	for _, m := range existentes {
-		chave := chaveMeta{ano: m.Ano}
+		chave := chaveMeta{}
 		if m.PeriodoReferencia != nil {
 			chave.periodo = *m.PeriodoReferencia
 		}
@@ -40,7 +39,7 @@ func DedupMetas(existentes, novas []models.Meta) []models.Meta {
 	}
 
 	for _, m := range novas {
-		chave := chaveMeta{ano: m.Ano}
+		chave := chaveMeta{}
 		if m.PeriodoReferencia != nil {
 			chave.periodo = *m.PeriodoReferencia
 		}

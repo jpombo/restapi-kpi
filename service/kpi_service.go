@@ -184,19 +184,21 @@ func (s *KPIService) CreateKPIWithMetasAndGenerateRequirements(req *models.Creat
 // ---------------------------------------------------------------------------
 
 // instrucaoMetas é a orientação em PT-BR enviada ao Ollama na etapa de
-// metas, fixando o shape JSON de `metas_sugeridas` (FR-006) e o ano de
-// referência das metas (FR-022).
+// metas, fixando o shape JSON de `metas_sugeridas` (FR-006), o domínio de
+// `tipo_meta_realizado` (FR-009/FR-013) e a coerência de período com o ano
+// de criação (FR-008a) — sem campo `ano` no payload (FR-006).
 const instrucaoMetas = "Você é um especialista em KPIs corporativos. " +
 	"Gere metas coerentes com o objetivo declarado para o indicador informado. " +
-	"Use o valor do campo ano_criacao como ano de todas as metas e mantenha " +
-	"periodo_referencia dentro desse mesmo ano. " +
+	"Mantenha periodo_referencia dentro do ano informado em ano_criacao. " +
+	"Use em tipo_meta_realizado apenas um dos valores META_PERCENTUAL, " +
+	"META_NUMERICA ou META_LOGICA. " +
 	"Responda SOMENTE com JSON no formato " +
 	`{"metas_sugeridas":[...]}` +
-	", sem texto adicional, onde cada meta contém: ano (number), " +
-	"periodo_referencia (string, formato AAAA-MM), valor_meta_numerica " +
-	"(number|null), valor_meta_percentual (number|null), valor_meta_min " +
-	"(number|null), valor_meta_max (number|null), tipo_meta_realizado " +
-	"(string) e observacao (string|null)."
+	", sem texto adicional, onde cada meta contém: periodo_referencia " +
+	"(string, formato AAAA-MM), valor_meta_numerica (number|null), " +
+	"valor_meta_percentual (number|null), valor_meta_min (number|null), " +
+	"valor_meta_max (number|null), tipo_meta_realizado (string) e " +
+	"observacao (string|null)."
 
 // promptMetas monta o payload da etapa de metas: objetivo/tipo_meta/
 // periodicidade vêm do SNAPSHOT do trabalho (FR-007) e nome/descrição/
@@ -255,10 +257,9 @@ func (s *KPIService) parseMetasResponse(resposta string) ([]models.Meta, error) 
 }
 
 // gerarMetas executa a chamada de geração de metas + parse (FR-006) e
-// ancora o `ano` de todas as metas no ano de criação do KPI, no fuso
-// America/Sao_Paulo, realinhando o prefixo de `periodo_referencia` no
-// formato AAAA-MM para o mesmo ano (FR-022) — determinístico, independente
-// do modelo.
+// realinha o prefixo de ano de `periodo_referencia` (formato AAAA-MM) para o
+// ano de criação do KPI, no fuso America/Sao_Paulo (FR-008a) —
+// determinístico, independente do modelo; nenhum `ano` é gravado (FR-006).
 func (s *KPIService) gerarMetas(ctx context.Context, kpi *models.KPI, t *models.TrabalhoGeracao) ([]models.Meta, error) {
 	prompt, err := promptMetas(kpi, t)
 	if err != nil {
@@ -274,15 +275,15 @@ func (s *KPIService) gerarMetas(ctx context.Context, kpi *models.KPI, t *models.
 	}
 	ano := models.AnoEmSP(kpi.DataCriacao)
 	for i := range metas {
-		ancorarMetaAnoCriacao(&metas[i], ano)
+		realinharPeriodoMeta(&metas[i], ano)
 	}
 	return metas, nil
 }
 
-// ancorarMetaAnoCriacao força o `ano` da meta ao ano de criação do KPI e
-// realinha o prefixo de ano de `periodo_referencia` (FR-022).
-func ancorarMetaAnoCriacao(m *models.Meta, ano uint) {
-	m.Ano = ano
+// realinharPeriodoMeta realinha apenas o prefixo de ano de
+// `periodo_referencia` ao ano de criação do KPI (FR-008a). A coluna `ano`
+// foi removida (FR-006): nada além do período é gravado na meta.
+func realinharPeriodoMeta(m *models.Meta, ano uint) {
 	if m.PeriodoReferencia != nil {
 		p := models.RealinharAnoPeriodo(*m.PeriodoReferencia, ano)
 		m.PeriodoReferencia = &p
@@ -436,9 +437,9 @@ func (s *KPIService) statusKPIAposMetas(kpiID uint) (string, error) {
 }
 
 // concluirEtapaMetas conclui a etapa META: projeção do status pós-metas e
-// persistência do conjunto (dedup por (ano, periodo) — FR-021) na MESMA
-// transação do CONCLUIDO (FR-011, SC-009), ancorada ao ano de criação
-// (FR-022).
+// persistência do conjunto (dedup por periodo_referencia — FR-007) na MESMA
+// transação do CONCLUIDO (FR-011, SC-009), com período realinhado ao ano de
+// criação (FR-008a).
 func (s *KPIService) concluirEtapaMetas(t *models.TrabalhoGeracao, metas []models.Meta, anoCriacao uint) error {
 	statusKPI, err := s.statusKPIAposMetas(t.KPIID)
 	if err != nil {
@@ -460,22 +461,14 @@ func (s *KPIService) concluirEtapaRequisitos(t *models.TrabalhoGeracao, reqs *mo
 // persistirMetas grava o conjunto deduplicado dentro da transação da
 // etapa: com reset o DELETE antecedeu o callback (FinalizarEtapaSucesso) e
 // apenas o dedup interno da resposta se aplica; sem reset as existentes são
-// listadas — com DELETE prévio das que estejam fora do ano de criação
-// (FR-022) — e apenas as distintas entram (FR-021, data-model §5.5).
-// As novas passam por ancorarMetaAnoCriacao antes do INSERT (defesa em
-// profundidade — FR-022).
+// listadas e apenas as distintas entram (FR-007, data-model §5.5) — sem
+// DELETE por ano (a coluna `ano` não existe mais — FR-006). Antes de cada
+// INSERT a meta passa por realinharPeriodoMeta (FR-008a) e
+// normalizarTipoMeta (FR-009/FR-013): nada fora do domínio é persistido.
 func (s *KPIService) persistirMetas(tx *sql.Tx, kpiID uint, anoCriacao uint, novas []models.Meta, reset bool) error {
 	if reset {
 		novas = DedupMetas(nil, novas)
 	} else {
-		// FR-022: descarta legado cujo ano difere do ano de criação do
-		// KPI — a fusão (reset=false) não preserva metas fora do ano.
-		if _, err := tx.Exec(
-			`DELETE FROM meta WHERE kpi_id = ? AND ano != ?`,
-			kpiID, anoCriacao,
-		); err != nil {
-			return fmt.Errorf("erro ao remover metas fora do ano de criação: %w", err)
-		}
 		existentes, err := database.ListarMetasPorKPITx(tx, kpiID)
 		if err != nil {
 			return fmt.Errorf("erro ao listar metas existentes: %w", err)
@@ -486,7 +479,8 @@ func (s *KPIService) persistirMetas(tx *sql.Tx, kpiID uint, anoCriacao uint, nov
 		if novas[i].ID != 0 {
 			continue // linha existente preservada pelo merge
 		}
-		ancorarMetaAnoCriacao(&novas[i], anoCriacao)
+		realinharPeriodoMeta(&novas[i], anoCriacao)
+		novas[i].TipoMetaRealizado = normalizarTipoMeta(novas[i].TipoMetaRealizado)
 		novas[i].KPIID = kpiID
 		if err := database.InserirMetaTx(tx, &novas[i]); err != nil {
 			return fmt.Errorf("erro ao inserir meta: %w", err)
@@ -528,65 +522,60 @@ func (s *KPIService) persistirRequisitos(tx *sql.Tx, kpiID uint, gerados *models
 }
 
 // converterRequisitos transforma a resposta do Ollama em linhas de
-// requisito_kpi, resolvendo o ID da categoria não funcional (lookup por
-// transação — o mesmo comportamento do caminho legado aposentado na T050).
+// requisito_kpi com os domínios textuais de tipo e categoria (FR-003/FR-005;
+// research R2/R3) — sem lookup em tabela de catálogo: a categoria é
+// normalizada em memória pela Regra de normalização de domínio.
 func converterRequisitos(tx *sql.Tx, kpiID uint, gerados *models.GeneratedRequirements) ([]models.RequisitoKPI, error) {
-	base := func(codigo, titulo, descricao, prioridade, complexidade string, tipo uint) models.RequisitoKPI {
+	base := func(codigo, titulo, descricao, prioridade, complexidade, tipo string) models.RequisitoKPI {
 		return models.RequisitoKPI{
 			KPIID:                kpiID,
-			TipoRequisitoID:      tipo,
+			TipoRequisito:        tipo,
 			Codigo:               codigo,
 			Titulo:               titulo,
 			Descricao:            descricao,
 			Prioridade:           prioridade,
 			ComplexidadeEstimada: complexidade,
-			Status:               "APROVADO",
-			CriadoPor:            "OLLAMA_GENERATOR",
 		}
 	}
 
 	var novas []models.RequisitoKPI
 	for _, r := range gerados.RequisitosTecnicos {
-		novas = append(novas, base(r.Codigo, r.Titulo, r.Descricao, r.Prioridade, r.ComplexidadeEstimada, 1))
+		novas = append(novas, base(r.Codigo, r.Titulo, r.Descricao, r.Prioridade, r.ComplexidadeEstimada, models.TipoReqTecnico))
 	}
 	for _, r := range gerados.RequisitosNaoFuncionais {
-		linha := base(r.Codigo, r.Titulo, r.Descricao, r.Prioridade, r.ComplexidadeEstimada, 2)
-		var categoriaID *uint
-		err := tx.QueryRow("SELECT id FROM categoria_nao_funcional WHERE nome = ?", r.Categoria).Scan(&categoriaID)
-		if err != nil && err != sql.ErrNoRows {
-			return nil, fmt.Errorf("erro ao buscar categoria: %w", err)
-		}
-		linha.CategoriaNaoFuncionalID = categoriaID
+		linha := base(r.Codigo, r.Titulo, r.Descricao, r.Prioridade, r.ComplexidadeEstimada, models.TipoReqNaoFuncional)
+		categoria := normalizarCategoria(r.Categoria)
+		linha.Categoria = &categoria
 		novas = append(novas, linha)
 	}
 	return novas, nil
 }
 
 // inserirRequisitoTx grava um requisito (técnico ou não funcional) na
-// transação recebida.
+// transação recebida, com as colunas de domínio novas (FR-003/FR-011) e
+// sem `status`/`criado_por` (FR-010 — removidos na US3).
 func inserirRequisitoTx(tx *sql.Tx, r *models.RequisitoKPI) error {
-	if r.TipoRequisitoID == 2 {
+	if r.TipoRequisito == models.TipoReqNaoFuncional {
 		_, err := tx.Exec(`
             INSERT INTO requisito_kpi 
-            (kpi_id, tipo_requisito_id, codigo, titulo, descricao, 
-             categoria_nao_funcional_id, prioridade, complexidade_estimada, 
-             status, criado_por, data_criacao)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-        `, r.KPIID, r.TipoRequisitoID, r.Codigo, r.Titulo, r.Descricao,
-			r.CategoriaNaoFuncionalID, r.Prioridade, r.ComplexidadeEstimada,
-			r.Status, r.CriadoPor)
+            (kpi_id, tipo_requisito, codigo, titulo, descricao, 
+             categoria, prioridade, complexidade_estimada, data_criacao)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+        `, r.KPIID, r.TipoRequisito, r.Codigo, r.Titulo, r.Descricao,
+			r.Categoria, r.Prioridade, r.ComplexidadeEstimada)
 		if err != nil {
 			return fmt.Errorf("erro ao salvar requisito não funcional %s: %w", r.Codigo, err)
 		}
 		return nil
 	}
+	// técnico: sem categoria (FR-011 — NULL em técnicos)
 	_, err := tx.Exec(`
             INSERT INTO requisito_kpi 
-            (kpi_id, tipo_requisito_id, codigo, titulo, descricao, 
-             prioridade, complexidade_estimada, status, criado_por, data_criacao)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-        `, r.KPIID, r.TipoRequisitoID, r.Codigo, r.Titulo, r.Descricao,
-		r.Prioridade, r.ComplexidadeEstimada, r.Status, r.CriadoPor)
+            (kpi_id, tipo_requisito, codigo, titulo, descricao, 
+             prioridade, complexidade_estimada, data_criacao)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
+        `, r.KPIID, r.TipoRequisito, r.Codigo, r.Titulo, r.Descricao,
+		r.Prioridade, r.ComplexidadeEstimada)
 	if err != nil {
 		return fmt.Errorf("erro ao salvar requisito técnico %s: %w", r.Codigo, err)
 	}
@@ -870,9 +859,10 @@ func (s *KPIService) GetKPIWithMetas(kpiID uint) (*models.KPI, []models.Meta, er
 }
 
 // GetRequisitosByKPI retorna o conjunto vigente de requisitos do KPI
-// reconstruído a partir do banco (SC-009): tipo_requisito_id 1 = técnico,
-// 2 = não funcional (com categoria resolvida). Retorna nil quando o KPI
-// nunca foi processado — o campo requisitos_gerados fica omitido (T046).
+// reconstruído a partir do banco (SC-009): tipo_requisito textual
+// 'TECNICO' | 'NAO_FUNCIONAL' (FR-003), categoria como valor de domínio
+// (FR-011). Retorna nil quando o KPI nunca foi processado — o campo
+// requisitos_gerados fica omitido (T046).
 // MetasSugeridas/CriteriosAceitacao não são persistidos (omitempty no DTO).
 func (s *KPIService) GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequirements, error) {
 	linhas, err := s.db.ListarRequisitosPorKPI(kpiID)
@@ -888,8 +878,8 @@ func (s *KPIService) GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequiremen
 		RequisitosNaoFuncionais: []models.RequisitoNaoFuncional{},
 	}
 	for _, linha := range linhas {
-		switch linha.TipoRequisitoID {
-		case 1: // requisito técnico (inserirRequisitoTx)
+		switch linha.TipoRequisito {
+		case models.TipoReqTecnico:
 			reqs.RequisitosTecnicos = append(reqs.RequisitosTecnicos, models.RequisitoTecnico{
 				Codigo:               linha.Codigo,
 				Titulo:               linha.Titulo,
@@ -897,7 +887,7 @@ func (s *KPIService) GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequiremen
 				Prioridade:           linha.Prioridade,
 				ComplexidadeEstimada: linha.ComplexidadeEstimada,
 			})
-		case 2: // requisito não funcional
+		case models.TipoReqNaoFuncional:
 			categoria := ""
 			if linha.Categoria != nil {
 				categoria = *linha.Categoria

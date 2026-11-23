@@ -275,7 +275,6 @@ func convertToMetaResponses(metas []models.Meta) []models.MetaResponse {
 	for _, m := range metas {
 		responses = append(responses, models.MetaResponse{
 			ID:                  m.ID,
-			Ano:                 m.Ano,
 			PeriodoReferencia:   m.PeriodoReferencia,
 			ValorMetaNumerica:   m.ValorMetaNumerica,
 			ValorMetaPercentual: m.ValorMetaPercentual,

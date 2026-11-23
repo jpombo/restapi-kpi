@@ -148,9 +148,9 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
            "status": "Falha Requisitos",
            "erro_processamento": "Falha ao gerar requisitos: timeout no Ollama" },
   "metas": [
-    { "id": 1, "ano": 2026, "periodo_referencia": "2026-01",
-      "valor_meta_percentual": 25.5, "tipo_meta_realizado": "MAIOR_MELHOR",
-      "observacao": "Meta inicial do ano" }
+    { "id": 1, "periodo_referencia": "2026-01",
+      "valor_meta_percentual": 25.5, "tipo_meta_realizado": "META_PERCENTUAL",
+      "observacao": "Meta inicial do período" }
   ],
   "requisitos_gerados": {
     "requisitos_tecnicos": [
@@ -159,7 +159,7 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
     ],
     "requisitos_nao_funcionais": [
       { "codigo": "REQ-NF-001", "titulo": "...", "descricao": "...",
-        "categoria": "SEGURANCA", "prioridade": "MEDIA",
+        "categoria": "Seguranca", "prioridade": "MEDIA",
         "complexidade_estimada": "BAIXA" }
     ]
   },
@@ -187,9 +187,10 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 > `criterios_aceitacao` não são persistidos e ficam ausentes. A **lista**
 > (`GET /kpis`) não inclui requisitos (shape `KPIResponse`).
 >
-> Cada meta traz `ano` coerente com a data de criação do KPI (fuso SP) e
-> `periodo_referencia` no mesmo ano (FR-022/SC-013) — nunca um KPI criado
-> em 2026 com metas de 2023.
+> Cada meta traz `periodo_referencia` com o prefixo de ano coerente com a
+> data de criação do KPI (fuso SP — FR-008a/SC-013): o ano do período é
+> realinhado na geração; **não há campo `ano`** no payload (FR-006/FR-008) —
+> nunca um KPI criado em 2026 com metas de 2023.
 
 ---
 
@@ -239,8 +240,9 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 > **mesma transação**. `reset=true` ⇒ o `DELETE` do conjunto antigo da etapa
 > acontece na transação de conclusão quando o agente processar o trabalho;
 > `reset=false` ⇒ acréscimo com filtro anti-duplicidade (FR-015/FR-021) e,
-> no caso de metas, descarte de existentes fora do ano de criação do KPI
-> (FR-022). Após o Commit o agente é notificado (best-effort; a varredura do
+> no caso de metas, realinhamento do prefixo de ano de `periodo_referencia`
+> ao ano de criação do KPI (FR-008a) — sem `DELETE` por `ano`. Após o Commit
+> o agente é notificado (best-effort; a varredura do
 > ticker cobre a eventual perda do aviso).
 
 > O resultado é observável via `GET /kpis/{id}` quando o status chegar a

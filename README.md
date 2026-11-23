@@ -52,8 +52,13 @@ fora do versionamento:
 mysql -u <usuario> -p < scripts/schema.sql
 ```
 
-O script cria o banco `restmetas`, as tabelas e os seeds necessários
-(`tipo_requisito` com IDs fixos 1 e 2, categorias não funcionais).
+O script cria o banco `restmetas` e as tabelas — **sem** os catálogos
+`tipo_requisito` e `categoria_nao_funcional`: `requisito_kpi` grava
+`tipo_requisito` (`TECNICO` \| `NAO_FUNCIONAL`) e `categoria` (nomes do catálogo
+antigo, ex.: `Seguranca`) como domínios textuais, sem FK; `meta` não tem a
+coluna `ano` (identidade por `kpi_id` + `periodo_referencia`). Valores fora do
+domínio são **normalizados** antes da gravação (defaults `Confiabilidade` e
+`META_NUMERICA`).
 
 > A tabela `indicador` **não é populada pela API**. Insira ao menos um
 > indicador manualmente antes de criar KPIs — a criação retorna **404** com
@@ -100,11 +105,11 @@ execução.
   visíveis nas consultas (`erro_processamento` expõe o motivo em PT-BR).
   Retry é **por etapa**, após cooldown (15 min até 5 falhas; 24 h da 6ª em
   diante).
-- **Coerência de datas (FR-022)**: o `ano` de cada meta é sempre o ano de
-  criação do KPI (fuso `America/Sao_Paulo`); `periodo_referencia` (`AAAA-MM`)
-  tem o prefixo de ano realinhado na geração (ex.: `2023-07` → `2026-07`) e o
-  merge com `reset=false` descarta metas existentes fora do ano. Requisitos
-  usam `data_criacao` do instante da geração.
+- **Coerência de período (FR-008a)**: `periodo_referencia` (`AAAA-MM`) tem o
+  prefixo de ano realinhado na geração ao ano de criação do KPI (fuso
+  `America/Sao_Paulo`; ex.: `2023-07` → `2026-07`) — `meta` **não** tem coluna
+  `ano` e o merge com `reset=false` preserva as metas existentes por período.
+  Requisitos usam `data_criacao` do instante da geração.
 - **Encerramento gracioso** (`Ctrl+C` / `SIGTERM`): cancela o contexto →
   drena o agente (timeout 5 s) → `server.Shutdown` (timeout 10 s) → fecha o
   banco **por último**. Gerações em andamento abortam sem virar falha de

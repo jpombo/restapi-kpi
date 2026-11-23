@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -58,8 +59,8 @@ func kpiWithIndicadorRows() *sqlmock.Rows {
 const reqsJSON = `{"requisitos_tecnicos":[{"codigo":"REQ-001","titulo":"Titulo","descricao":"Descricao","prioridade":"ALTA","complexidade_estimada":"MEDIA"}],"requisitos_nao_funcionais":[{"codigo":"REQ-002","titulo":"Titulo 2","descricao":"Descricao 2","categoria":"SEGURANCA","prioridade":"MEDIA","complexidade_estimada":"BAIXA"}],"metas_sugeridas":[],"criterios_aceitacao":[]}`
 
 // metasJSON é uma resposta válida do Ollama para a etapa de metas com
-// 1 meta (FR-006; shape exigido pelo parseMetasResponse — T020).
-const metasJSON = `{"metas_sugeridas":[{"ano":2026,"periodo_referencia":"2026-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"Reduzir falhas"}]}`
+// 1 meta (FR-006; shape exigido pelo parseMetasResponse — sem `ano`).
+const metasJSON = `{"metas_sugeridas":[{"periodo_referencia":"2026-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"Reduzir falhas"}]}`
 
 // ---------------------------------------------------------------------------
 // T007 — Regras de negócio da transação de criação (RN-01..RN-06)
@@ -390,10 +391,10 @@ func TestGetKPIWithMetas_Success(t *testing.T) {
 	)
 	mock.ExpectQuery("FROM meta").WillReturnRows(
 		sqlmock.NewRows([]string{
-			"id", "kpi_id", "ano", "periodo_referencia", "valor_meta_numerica",
+			"id", "kpi_id", "periodo_referencia", "valor_meta_numerica",
 			"valor_meta_percentual", "valor_meta_min", "valor_meta_max",
 			"tipo_meta_realizado", "observacao",
-		}).AddRow(100, 10, 2026, "2026-01", 42.0, nil, nil, nil, "REAL", nil),
+		}).AddRow(100, 10, "2026-01", 42.0, nil, nil, nil, "META_NUMERICA", nil),
 	)
 
 	kpi, metas, err := svc.GetKPIWithMetas(10)
@@ -480,14 +481,14 @@ func TestGetRequisitosByKPI_SeparaTiposERetornaConjunto(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, newFakeGenerator("", errors.New("não usado")))
 
-	mock.ExpectQuery(`(?s)FROM requisito_kpi.*LEFT JOIN categoria_nao_funcional`).
+	mock.ExpectQuery(`(?s)SELECT r\.tipo_requisito, r\.codigo, r\.titulo, r\.descricao,\s+r\.categoria, r\.prioridade, r\.complexidade_estimada\s+FROM requisito_kpi r WHERE r\.kpi_id = \?`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"tipo_requisito_id", "codigo", "titulo", "descricao",
+			"tipo_requisito", "codigo", "titulo", "descricao",
 			"categoria", "prioridade", "complexidade_estimada",
 		}).
-			AddRow(1, "REQ-001", "Titulo T", "Descricao T", nil, "ALTA", "MEDIA").
-			AddRow(1, "REQ-003", "Titulo T3", "Descricao T3", nil, "BAIXA", "ALTA").
-			AddRow(2, "REQ-NF-001", "Titulo NF", "Descricao NF", "SEGURANCA", "MEDIA", "BAIXA"))
+			AddRow("TECNICO", "REQ-001", "Titulo T", "Descricao T", nil, "ALTA", "MEDIA").
+			AddRow("TECNICO", "REQ-003", "Titulo T3", "Descricao T3", nil, "BAIXA", "ALTA").
+			AddRow("NAO_FUNCIONAL", "REQ-NF-001", "Titulo NF", "Descricao NF", "Seguranca", "MEDIA", "BAIXA"))
 
 	reqs, err := svc.GetRequisitosByKPI(10)
 	if err != nil {
@@ -508,7 +509,7 @@ func TestGetRequisitosByKPI_SeparaTiposERetornaConjunto(t *testing.T) {
 		t.Fatalf("esperava 1 não funcional, obteve %d", len(reqs.RequisitosNaoFuncionais))
 	}
 	nf := reqs.RequisitosNaoFuncionais[0]
-	if nf.Codigo != "REQ-NF-001" || nf.Categoria != "SEGURANCA" {
+	if nf.Codigo != "REQ-NF-001" || nf.Categoria != "Seguranca" {
 		t.Errorf("não funcional divergente: %+v", nf)
 	}
 	// metas/critérios não são persistidos — conjuntos vazios serializam
@@ -532,7 +533,7 @@ func TestGetRequisitosByKPI_SemRequisitos_RetornaNil(t *testing.T) {
 
 	mock.ExpectQuery("FROM requisito_kpi").
 		WillReturnRows(sqlmock.NewRows([]string{
-			"tipo_requisito_id", "codigo", "titulo", "descricao",
+			"tipo_requisito", "codigo", "titulo", "descricao",
 			"categoria", "prioridade", "complexidade_estimada",
 		}))
 
@@ -551,12 +552,12 @@ func TestGetRequisitosByKPI_SemResiduoKPIAnalisado(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, newFakeGenerator("", errors.New("não usado")))
 
-	mock.ExpectQuery(`(?s)FROM requisito_kpi.*LEFT JOIN categoria_nao_funcional`).
+	mock.ExpectQuery(`(?s)SELECT r\.tipo_requisito, r\.codigo, r\.titulo, r\.descricao,\s+r\.categoria, r\.prioridade, r\.complexidade_estimada\s+FROM requisito_kpi r WHERE r\.kpi_id = \?`).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"tipo_requisito_id", "codigo", "titulo", "descricao",
+			"tipo_requisito", "codigo", "titulo", "descricao",
 			"categoria", "prioridade", "complexidade_estimada",
 		}).
-			AddRow(1, "REQ-001", "Titulo T", "Descricao T", nil, "ALTA", "MEDIA"))
+			AddRow("TECNICO", "REQ-001", "Titulo T", "Descricao T", nil, "ALTA", "MEDIA"))
 
 	reqs, err := svc.GetRequisitosByKPI(10)
 	if err != nil {
@@ -783,8 +784,7 @@ func TestEtapa_SucessoRequisitosTransicionaParaProcessado(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT id, kpi_id, codigo FROM requisito_kpi`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "kpi_id", "codigo"}))
-	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	// T016 (FR-003): sem lookup em categoria_nao_funcional.
 	mock.ExpectExec("INSERT INTO requisito_kpi").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("INSERT INTO requisito_kpi").
@@ -868,14 +868,14 @@ func TestPromptMetas_RepassaAnoDeCriacao(t *testing.T) {
 	}
 }
 
-// FR-022 — o `ano` persistido é sensível à data de criação do KPI: mesmo
-// que o modelo devolva anos divergentes, o serviço força `ano` ao ano de
-// criação e realinha o prefixo de `periodo_referencia` (determinístico).
+// FR-008a — mesmo que o modelo devolva anos divergentes, o serviço realinha
+// o prefixo de `periodo_referencia` ao ano de criação do KPI (fuso SP) e não
+// grava nenhum `ano` (FR-006).
 func TestGerarMetas_ForaAnoDaCriacaoDoKPI(t *testing.T) {
 	gen := newFakeGenerator("", nil)
 	gen.goalsResponse = `{"metas_sugeridas":[
-		{"ano":2099,"periodo_referencia":"2099-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null},
-		{"ano":2099,"periodo_referencia":"2099-07","valor_meta_numerica":20,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null}
+		{"periodo_referencia":"2099-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null},
+		{"periodo_referencia":"2099-07","valor_meta_numerica":20,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null}
 	]}`
 	svc := NewKPIService(nil, gen)
 
@@ -897,15 +897,12 @@ func TestGerarMetas_ForaAnoDaCriacaoDoKPI(t *testing.T) {
 	}
 	esperados := []string{"2026-01", "2026-07"}
 	for i, m := range metas {
-		if m.Ano != 2026 {
-			t.Errorf("meta %d: ano = %d, esperado 2026 (ano de criação do KPI; FR-022)", i, m.Ano)
-		}
 		if m.PeriodoReferencia == nil {
 			t.Errorf("meta %d: periodo_referencia nulo", i)
 			continue
 		}
 		if *m.PeriodoReferencia != esperados[i] {
-			t.Errorf("meta %d: periodo_referencia = %q, esperado %q (realinhado; FR-022)",
+			t.Errorf("meta %d: periodo_referencia = %q, esperado %q (realinhado; FR-008a)",
 				i, *m.PeriodoReferencia, esperados[i])
 		}
 	}
@@ -942,8 +939,7 @@ func TestParseMetasResponse_TextoAoRedorETolerado(t *testing.T) {
 	if len(metas) != 1 {
 		t.Fatalf("esperava 1 meta, obteve %d", len(metas))
 	}
-	if metas[0].Ano != 2026 || metas[0].PeriodoReferencia == nil ||
-		*metas[0].PeriodoReferencia != "2026-01" {
+	if metas[0].PeriodoReferencia == nil || *metas[0].PeriodoReferencia != "2026-01" {
 		t.Errorf("meta divergente: %+v", metas[0])
 	}
 }
@@ -960,12 +956,12 @@ func TestParseMetasResponse_SemJSONErro(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // metasJSONDuplicada traz 3 metas com uma duplicata interna em
-// (ano, periodo_referencia): com reset o filtro anti-duplicidade deve
-// descartá-la mesmo sem consultar as existentes (FR-021/SC-010).
+// `periodo_referencia`: com reset o filtro anti-duplicidade deve
+// descartá-la mesmo sem consultar as existentes (FR-007/SC-010).
 const metasJSONDuplicada = `{"metas_sugeridas":[
-	{"ano":2026,"periodo_referencia":"2026-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"primeira"},
-	{"ano":2026,"periodo_referencia":"2026-01","valor_meta_numerica":11,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"duplicata"},
-	{"ano":2026,"periodo_referencia":"2026-02","valor_meta_numerica":12,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"distinta"}
+	{"periodo_referencia":"2026-01","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"primeira"},
+	{"periodo_referencia":"2026-01","valor_meta_numerica":11,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"duplicata"},
+	{"periodo_referencia":"2026-02","valor_meta_numerica":12,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":"distinta"}
 ]}`
 
 func TestEtapa_ResetMetas_DeletaENaMesmaTransacao(t *testing.T) {
@@ -1029,8 +1025,7 @@ func TestEtapa_ResetRequisitos_DeletaENaMesmaTransacao(t *testing.T) {
 	mock.ExpectExec("DELETE FROM requisito_kpi WHERE kpi_id = \\?").
 		WithArgs(uint(10)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	// T016 (FR-003): sem lookup em categoria_nao_funcional.
 	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(2, 1))
 	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
@@ -1046,7 +1041,7 @@ func TestEtapa_ResetRequisitos_DeletaENaMesmaTransacao(t *testing.T) {
 	}
 }
 
-func TestEtapa_SemReset_DescartaMetasForaDoAnoDeCriacao(t *testing.T) {
+func TestEtapa_SemReset_NaoEmiteDeletePorAno(t *testing.T) {
 	db, mock := newMockDB(t)
 	gen := newFakeGenerator("", errors.New("gerador não usado"))
 	gen.goalsResponse = metasJSON
@@ -1064,20 +1059,16 @@ func TestEtapa_SemReset_DescartaMetasForaDoAnoDeCriacao(t *testing.T) {
 		WithArgs(uint(10), models.TrabalhoTipoRequisito).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(models.TrabalhoPendente))
 	mock.ExpectBegin()
-	// FR-022: sem reset, DELETE das metas fora do ano de criação ANTES de
-	// listar as existentes — legado (ex.: 2025 num KPI de 2026) não é
-	// preservado na fusão.
-	anoCriacao := models.AnoEmSP(time.Now())
-	mock.ExpectExec("DELETE FROM meta WHERE kpi_id = \\? AND ano != \\?").
-		WithArgs(uint(10), anoCriacao).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	// SC-006/SC-010: existentes no ano são listados e preservados;
-	// apenas as distintas entram (filtro anti-duplicidade).
+	// FR-006: NENHUM `DELETE FROM meta WHERE kpi_id = ? AND ano != ?` — a
+	// coluna `ano` não existe mais; qualquer DELETE por ano estouraria como
+	// chamada inesperada no sqlmock (ordem estrita).
+	// SC-006/SC-010: existentes são listados e preservados; apenas as
+	// distintas entram (filtro anti-duplicidade por periodo_referencia).
 	mock.ExpectQuery("FROM meta").WillReturnRows(
-		sqlmock.NewRows([]string{"id", "kpi_id", "ano", "periodo_referencia"}).
-			AddRow(50, 10, anoCriacao, "2026-12"),
+		sqlmock.NewRows([]string{"id", "kpi_id", "periodo_referencia"}).
+			AddRow(50, 10, "2026-12"),
 	)
-	// metasJSON tem 1 meta (2026/2026-01) — distinta da existente → 1 INSERT.
+	// metasJSON tem 1 meta (2026-01) — distinta da existente (2026-12) → 1 INSERT.
 	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(101, 1))
 	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
 		WithArgs(models.TrabalhoConcluido, uint(1)).
@@ -1348,5 +1339,247 @@ func TestGerarEstrutura_DefesaValidacoesAntesDoBanco(t *testing.T) {
 			}
 			_ = mock
 		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T006 — US1: domínios textuais em requisito_kpi (FR-003/FR-004/FR-005;
+// cenários 2–4 da US1; research R2/R3/R7)
+// ---------------------------------------------------------------------------
+
+// converterRequisitos grava tipo e categoria como valores de domínio e NÃO
+// emite nenhuma query a categoria_nao_funcional (FR-001/FR-003): qualquer
+// SELECT ao catálogo estoura como chamada inesperada no sqlmock.
+func TestConverterRequisitos_GravaDominiosSemLookupDeCatalogo(t *testing.T) {
+	db, mock := newMockDB(t)
+
+	mock.ExpectBegin()
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		t.Fatalf("begin falhou: %v", err)
+	}
+
+	gerados := &models.GeneratedRequirements{
+		RequisitosTecnicos: []models.RequisitoTecnico{
+			{Codigo: "REQ-001", Titulo: "T", Descricao: "D", Prioridade: "ALTA", ComplexidadeEstimada: "MEDIA"},
+		},
+		RequisitosNaoFuncionais: []models.RequisitoNaoFuncional{
+			{Codigo: "REQ-NF-001", Titulo: "NF1", Descricao: "D", Categoria: "SEGURANCA", Prioridade: "MEDIA", ComplexidadeEstimada: "BAIXA"},
+			{Codigo: "REQ-NF-002", Titulo: "NF2", Descricao: "D", Categoria: "XYZ", Prioridade: "MEDIA", ComplexidadeEstimada: "BAIXA"},
+		},
+	}
+
+	linhas, err := converterRequisitos(tx, 10, gerados)
+	if err != nil {
+		t.Fatalf("esperava sucesso sem lookup de catálogo, obteve erro: %v", err)
+	}
+	mock.ExpectRollback()
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("rollback falhou: %v", err)
+	}
+
+	if len(linhas) != 3 {
+		t.Fatalf("esperava 3 requisitos, obteve %d", len(linhas))
+	}
+	if linhas[0].TipoRequisito != models.TipoReqTecnico {
+		t.Errorf("técnico deveria gravar %q, obteve %q", models.TipoReqTecnico, linhas[0].TipoRequisito)
+	}
+	if linhas[0].Categoria != nil {
+		t.Errorf("técnico não deveria ter categoria, obteve %q", *linhas[0].Categoria)
+	}
+	if linhas[1].TipoRequisito != models.TipoReqNaoFuncional {
+		t.Errorf("não funcional deveria gravar %q, obteve %q", models.TipoReqNaoFuncional, linhas[1].TipoRequisito)
+	}
+	if linhas[1].Categoria == nil || *linhas[1].Categoria != "Seguranca" {
+		t.Errorf("categoria %q deveria normalizar para %q", "SEGURANCA", "Seguranca")
+	}
+	if linhas[2].Categoria == nil || *linhas[2].Categoria != "Confiabilidade" {
+		t.Errorf("categoria desconhecida deveria cair no default %q", "Confiabilidade")
+	}
+}
+
+// GetRequisitosByKPI separa técnicos × não funcionais pelo switch em
+// linha.TipoRequisito textual, mantendo o shape de negócio de hoje (FR-004).
+func TestGetRequisitosByKPI_SeparaPorTipoRequisitoTextual(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("não usado")))
+
+	mock.ExpectQuery(`(?s)SELECT r\.tipo_requisito, r\.codigo, r\.titulo, r\.descricao,\s+r\.categoria, r\.prioridade, r\.complexidade_estimada\s+FROM requisito_kpi r WHERE r\.kpi_id = \?`).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"tipo_requisito", "codigo", "titulo", "descricao",
+			"categoria", "prioridade", "complexidade_estimada",
+		}).
+			AddRow("TECNICO", "REQ-001", "Titulo T", "Descricao T", nil, "ALTA", "MEDIA").
+			AddRow("NAO_FUNCIONAL", "REQ-NF-001", "Titulo NF", "Descricao NF", "Seguranca", "MEDIA", "BAIXA"))
+
+	reqs, err := svc.GetRequisitosByKPI(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if reqs == nil {
+		t.Fatal("esperava conjunto de requisitos, obteve nil")
+	}
+	if len(reqs.RequisitosTecnicos) != 1 || len(reqs.RequisitosNaoFuncionais) != 1 {
+		t.Fatalf("esperava 1 técnico e 1 não funcional, obteve %d/%d",
+			len(reqs.RequisitosTecnicos), len(reqs.RequisitosNaoFuncionais))
+	}
+	tec := reqs.RequisitosTecnicos[0]
+	if tec.Codigo != "REQ-001" || tec.Titulo != "Titulo T" || tec.Descricao != "Descricao T" ||
+		tec.Prioridade != "ALTA" || tec.ComplexidadeEstimada != "MEDIA" {
+		t.Errorf("shape de negócio do técnico divergente: %+v", tec)
+	}
+	nf := reqs.RequisitosNaoFuncionais[0]
+	if nf.Codigo != "REQ-NF-001" || nf.Categoria != "Seguranca" ||
+		nf.Prioridade != "MEDIA" || nf.ComplexidadeEstimada != "BAIXA" {
+		t.Errorf("shape de negócio do não funcional divergente: %+v", nf)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T019 — US2: persistirMetas sem DELETE por ano, com normalização de
+// tipo_meta_realizado e realinhamento só do periodo_referencia (FR-006/
+// FR-008a/FR-009/FR-013; research R4/R6)
+// ---------------------------------------------------------------------------
+
+// FR-006: o merge sem reset NÃO emite `DELETE FROM meta WHERE kpi_id = ? AND
+// ano != ?` (a coluna deixou de existir); FR-009/FR-013: tipo_meta_realizado
+// é normalizado antes do INSERT ("META" → "META_NUMERICA").
+func TestPersistirMetas_SemReset_NaoEmiteDeletePorAnoENormalizaTipoMeta(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	anoCriacao := models.AnoEmSP(time.Now())
+	periodo := fmt.Sprintf("%04d-01", anoCriacao)
+	periodoRef := strPtr(periodo)
+
+	mock.ExpectBegin()
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		t.Fatalf("falha ao iniciar tx: %v", err)
+	}
+
+	// NENHUM ExpectExec de DELETE: qualquer `DELETE ... ano != ?` estoura como
+	// chamada inesperada no sqlmock (ordem estrita Begin → SELECT → INSERT).
+	mock.ExpectQuery("FROM meta").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "kpi_id", "periodo_referencia"}))
+	mock.ExpectExec("INSERT INTO meta").
+		WithArgs(uint(10), periodoRef, nil, nil, nil, nil, "META_NUMERICA", nil).
+		WillReturnResult(sqlmock.NewResult(101, 1))
+	mock.ExpectCommit()
+
+	novas := []models.Meta{
+		{PeriodoReferencia: periodoRef, TipoMetaRealizado: "META"},
+	}
+	if err := svc.persistirMetas(tx, 10, anoCriacao, novas, false); err != nil {
+		t.Fatalf("persistirMetas falhou: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit falhou: %v", err)
+	}
+}
+
+// FR-008a: o prefixo de ano de periodo_referencia é realinhado ao ano de
+// criação do KPI (fuso SP); FR-006: nenhum `ano` é gravado como campo próprio
+// da meta — mesmo que o modelo devolva anos divergentes.
+func TestGerarMetas_RealinhaPeriodoSemGravarAno(t *testing.T) {
+	gen := newFakeGenerator("", nil)
+	gen.goalsResponse = `{"metas_sugeridas":[
+		{"ano":2099,"periodo_referencia":"2099-03","valor_meta_numerica":10,"valor_meta_percentual":null,"valor_meta_min":null,"valor_meta_max":null,"tipo_meta_realizado":"META","observacao":null}
+	]}`
+	svc := NewKPIService(nil, gen)
+
+	sp, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatalf("fuso America/Sao_Paulo indisponível: %v", err)
+	}
+	kpi := &models.KPI{
+		ID: 10, Nome: "KPI Teste", Objetivo: "Objetivo do KPI",
+		DataCriacao: time.Date(2026, 3, 15, 10, 0, 0, 0, sp),
+	}
+
+	metas, err := svc.gerarMetas(context.Background(), kpi, nil)
+	if err != nil {
+		t.Fatalf("gerarMetas falhou: %v", err)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("esperava 1 meta, obteve %d", len(metas))
+	}
+	if metas[0].PeriodoReferencia == nil || *metas[0].PeriodoReferencia != "2026-03" {
+		t.Errorf("periodo_referencia = %v, esperado 2026-03 realinhado ao ano de criação (FR-008a)",
+			metas[0].PeriodoReferencia)
+	}
+	// FR-006: a meta serializada não expõe chave `ano` — mesmo que o modelo
+	// tenha enviado `"ano":2099` no payload.
+	serializada, err := json.Marshal(metas[0])
+	if err != nil {
+		t.Fatalf("falha ao serializar meta: %v", err)
+	}
+	if strings.Contains(string(serializada), `"ano"`) {
+		t.Errorf("meta não pode serializar a chave `ano` (FR-006): %s", serializada)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T032 — US3: converterRequisitos/inserirRequisitoTx SEM `status` e
+// `criado_por` (FR-010)
+// ---------------------------------------------------------------------------
+
+func TestConverterRequisitos_NaoPreencheStatusNemCriadoPor(t *testing.T) {
+	db, mock := newMockDB(t)
+
+	mock.ExpectBegin()
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		t.Fatalf("begin falhou: %v", err)
+	}
+
+	gerados := &models.GeneratedRequirements{
+		RequisitosTecnicos: []models.RequisitoTecnico{
+			{Codigo: "REQ-001", Titulo: "T", Descricao: "D", Prioridade: "ALTA", ComplexidadeEstimada: "MEDIA"},
+		},
+		RequisitosNaoFuncionais: []models.RequisitoNaoFuncional{
+			{Codigo: "REQ-NF-001", Titulo: "NF", Descricao: "D", Categoria: "SEGURANCA",
+				Prioridade: "MEDIA", ComplexidadeEstimada: "BAIXA"},
+		},
+	}
+
+	linhas, err := converterRequisitos(tx, 10, gerados)
+	if err != nil {
+		t.Fatalf("converterRequisitos falhou: %v", err)
+	}
+	if len(linhas) != 2 {
+		t.Fatalf("esperava 2 linhas, obteve %d", len(linhas))
+	}
+	for _, l := range linhas {
+		// FR-010: a linha convertida não pode expor `Status`/`CriadoPor`
+		// (antes: campos preenchidos; depois: removidos do modelo — nenhum
+		// aparece na serialização).
+		serializada, err := json.Marshal(l)
+		if err != nil {
+			t.Fatalf("falha ao serializar linha: %v", err)
+		}
+		if strings.Contains(string(serializada), `"Status"`) ||
+			strings.Contains(string(serializada), `"CriadoPor"`) {
+			t.Errorf("linha %s não pode expor Status/CriadoPor (FR-010): %s",
+				l.Codigo, serializada)
+		}
+	}
+
+	// inserirRequisitoTx: as regex exigem `data_criacao` no fim da lista de
+	// colunas — não casa com o SQL antigo que listava status/criado_por.
+	mock.ExpectExec(`(?s)INSERT INTO requisito_kpi\s*\(kpi_id, tipo_requisito, codigo, titulo, descricao,\s*prioridade, complexidade_estimada,\s*data_criacao\)`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	if err := inserirRequisitoTx(tx, &linhas[0]); err != nil {
+		t.Fatalf("inserirRequisitoTx (técnico) falhou: %v", err)
+	}
+	mock.ExpectExec(`(?s)INSERT INTO requisito_kpi\s*\(kpi_id, tipo_requisito, codigo, titulo, descricao,\s*categoria, prioridade, complexidade_estimada,\s*data_criacao\)`).
+		WillReturnResult(sqlmock.NewResult(2, 1))
+	if err := inserirRequisitoTx(tx, &linhas[1]); err != nil {
+		t.Fatalf("inserirRequisitoTx (não funcional) falhou: %v", err)
+	}
+
+	mock.ExpectRollback()
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("rollback falhou: %v", err)
 	}
 }
