@@ -84,10 +84,14 @@ O modelo usado pelas etapas de geração é definido por `OLLAMA_MODEL`
 > `llama3.1:8b` funcionam sem `ollama create` do `Modelfile`.
 
 Para recriar do zero uma máquina com o mesmo comportamento de prompt do projeto
-há o [`scripts/Modelfile`](scripts/Modelfile) (era o modelo padrão
-`kpi-requirement-generator`: base `mistral:7b-instruct-q4_0`, prompt de sistema,
-template de chat e parâmetros `temperature 0.3`, `top_k 40`, `top_p 0.9`,
-`num_ctx 4096`, `repeat_penalty 1.1`, stops):
+há o [`scripts/Modelfile`](scripts/Modelfile) — receita **opcional** do modelo
+customizado `kpi-requirement-generator`, derivada da **mesma base do padrão**
+(`llama3.1:8b`): SYSTEM de disciplina de JSON e qualidade (o contrato de cada
+etapa vem do código, sem formatos conflitantes), parâmetros `temperature 0.3`,
+`top_k 40`, `top_p 0.9`, `num_ctx 4096` e `repeat_penalty 1.1`, **sem**
+template/stops próprios — herda os nativos do llama3.1:8b (o ChatML e os
+stops `</s>`/`USER:`/`ASSISTANT:` da antiga base `mistral:7b-instruct-q4_0`
+degradavam a geração):
 
 ```bash
 ollama create kpi-requirement-generator -f scripts/Modelfile
@@ -117,7 +121,9 @@ robustez (100% conforme, sem anomalias); `phi4-mini` é a alternativa
 **rápida** (~2× mais tokens/s) com o risco de geração descontrolada
 mitigado pelo `OLLAMA_TIMEOUT` (1200 s → falha controlada + retry por etapa).
 Modelos `qwen2.5-coder:14b`, `kpi-requirement-generator-fast` e
-`kpi-requirement-generator` foram removidos do Ollama local (23/11/2026).
+`mistral:7b-instruct-q4_0` (base antiga do Modelfile) foram removidos do
+Ollama local (23/11/2026); `kpi-requirement-generator` é recriável pelo
+[`scripts/Modelfile`](scripts/Modelfile).
 
 > Trocar `OLLAMA_MODEL` altera o **comportamento de geração** do pipeline
 > (qualidade e formato do JSON retornado são do modelo) — unit tests não são
