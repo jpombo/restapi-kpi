@@ -29,6 +29,13 @@ type fakeGenerator struct {
 	goalsN        atomic.Int32
 	reqsN         atomic.Int32
 
+	// Gatilho independente da etapa TAREFA (feature 006; FR-005) —
+	// lastTasksPrompt captura o prompt para asserções de formato.
+	tasksResponse   string
+	tasksErr        error
+	tasksN          atomic.Int32
+	lastTasksPrompt string
+
 	// lastReqPrompt captura o prompt da última chamada de requisitos
 	// (asserções de conteúdo do prompt — RN-24).
 	lastReqPrompt string
@@ -77,8 +84,27 @@ func (f *fakeGenerator) GenerateGoals(ctx context.Context, prompt string) (strin
 	return f.goalsResponse, f.goalsErr
 }
 
-// goalsCalls/reqsCalls expõem o número de invocações por etapa (SC-003).
+// GenerateTasks é o gatilho da etapa TAREFA (FR-004/FR-005): o endpoint
+// só enfileira — a chamada acontece exclusivamente no agente.
+func (f *fakeGenerator) GenerateTasks(ctx context.Context, prompt string) (string, error) {
+	f.tasksN.Add(1)
+	f.lastTasksPrompt = prompt
+	f.once.Do(func() { close(f.called) })
+	if f.release != nil {
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return f.tasksResponse, f.tasksErr
+}
+
+// goalsCalls/reqsCalls/tasksCalls expõem o número de invocações por etapa
+// (SC-003).
 func (f *fakeGenerator) goalsCalls() int { return int(f.goalsN.Load()) }
+
+func (f *fakeGenerator) tasksCalls() int { return int(f.tasksN.Load()) }
 
 func (f *fakeGenerator) reqsCalls() int { return int(f.reqsN.Load()) }
 

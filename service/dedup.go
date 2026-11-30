@@ -88,3 +88,35 @@ func DedupRequisitos(existentes, novas []models.RequisitoKPI) []models.Requisito
 	}
 	return mesclados
 }
+
+// DedupTarefas filtra as tarefas NOVAS contra as já persistidas do KPI e
+// contra si mesmas — identidade lógica = `descricao` dentro do KPI
+// (FR-008; research R2; data-model §5.5). Devolve apenas as novas que
+// passam no filtro, na ordem de chegada; primeira ocorrência vence na
+// própria resposta. Regra pura, sem I/O — as existentes são a base de
+// comparação (SELECT do chamador), não o resultado. Camada 1 do dedup em
+// duas camadas: a chave única `uq_tarefa_kpi_descricao` é a garantia final
+// (camada 2, no insert). Registra em PT-BR o total de descartadas.
+func DedupTarefas(existentes, novas []models.Tarefa) []models.Tarefa {
+	indice := make(map[string]bool, len(existentes)+len(novas))
+	filtradas := make([]models.Tarefa, 0, len(novas))
+	descartadas := 0
+
+	for _, t := range existentes {
+		indice[t.Descricao] = true
+	}
+
+	for _, t := range novas {
+		if indice[t.Descricao] {
+			descartadas++
+			continue
+		}
+		indice[t.Descricao] = true
+		filtradas = append(filtradas, t)
+	}
+
+	if descartadas > 0 {
+		log.Printf("DedupTarefas: %d tarefa(s) descartada(s) como duplicata", descartadas)
+	}
+	return filtradas
+}

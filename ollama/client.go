@@ -119,6 +119,15 @@ func (c *Client) GenerateGoals(ctx context.Context, prompt string) (string, erro
 	return c.gerar(ctx, prompt)
 }
 
+// GenerateTasks gera as sugestões de tarefas a partir do prompt de metas
+// montado pelo serviço (FR-005; research R1) — reusa o builder/transporte
+// compartilhado (Temperature 0.3, Stream false, timeout OLLAMA_TIMEOUT) e
+// devolve o texto CRU: o parse estrito do JSON `{"tarefas":[...]}` é
+// responsabilidade do serviço (contracts §6).
+func (c *Client) GenerateTasks(ctx context.Context, prompt string) (string, error) {
+	return c.gerar(ctx, prompt)
+}
+
 // Versão com streaming (recomendado para respostas longas)
 func (c *Client) GenerateRequirementsStream(kpiJSON string) (string, error) {
 	url := fmt.Sprintf("%s/api/generate", c.BaseURL)

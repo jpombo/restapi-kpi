@@ -5,10 +5,10 @@
 > geração de requisitos via IA (Ollama).
 
 API REST que recebe requisições nos endpoints, alimenta uma base de dados MySQL
-(KPIs, metas e requisitos) e usa o Ollama para gerar **metas e requisitos de
-software a partir do `objetivo` do KPI** — em pipeline assíncrono (fila
-`trabalho_geracao` + agente em segundo plano), expondo ao chamador o **status
-por etapa** do processamento.
+(KPIs, metas, requisitos e tarefas) e usa o Ollama para gerar **metas, requisitos
+e tarefas de software a partir do `objetivo` do KPI** — em pipeline assíncrono
+(fila `trabalho_geracao` + agente em segundo plano), expondo ao chamador o
+**status por etapa** do processamento.
 
 ## Pré-requisitos
 
@@ -16,7 +16,7 @@ por etapa** do processamento.
 |------|--------------|------------|
 | Go 1.21+ | **Sim** | Compilação e execução do serviço |
 | MySQL 8.x | **Sim** | Banco `restmetas` (DDL em `scripts/schema.sql`) |
-| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; a geração em segundo plano falha de forma controlada → status `Falha Metas`/`Falha Requisitos` com retry após o cooldown. Modelo padrão: `llama3.1:8b` — alternativa `phi4-mini` via `OLLAMA_MODEL` (ver [Benchmark de modelos](#benchmark-de-modelos-ollama)) |
+| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; a geração em segundo plano falha de forma controlada → status `Falha Metas`/`Falha Requisitos` (ou `PROCESSADO` + `erro_processamento` na etapa de tarefas) com retry após o cooldown. Modelo padrão: `llama3.1:8b` — alternativa `phi4-mini` via `OLLAMA_MODEL` (ver [Benchmark de modelos](#benchmark-de-modelos-ollama)) |
 
 > **Nota de hardware**: o Ollama pode consumir 100% da CPU em máquinas antigas.
 > Durante o desenvolvimento, valide os endpoints sem Ollama antes de subi-lo.
@@ -58,7 +58,9 @@ O script cria o banco `restmetas` e as tabelas — **sem** os catálogos
 antigo, ex.: `Seguranca`) como domínios textuais, sem FK; `meta` não tem a
 coluna `ano` (identidade por `kpi_id` + `periodo_referencia`). Valores fora do
 domínio são **normalizados** antes da gravação (defaults `Confiabilidade` e
-`META_NUMERICA`).
+`META_NUMERICA`). A tabela **`tarefa`** guarda as sugestões geradas a partir
+das metas (FK `kpi_id ON DELETE RESTRICT` + `UNIQUE (kpi_id, descricao)` para o
+anti-duplicidade).
 
 > A tabela `indicador` **não é populada pela API**. Insira ao menos um
 > indicador manualmente antes de criar KPIs — a criação retorna **404** com
@@ -143,14 +145,17 @@ execução.
 
 - **Agente em segundo plano**: um singleton varre a fila `trabalho_geracao`
   (retomada imediata no start e varredura a cada 60 s) e processa **um
-  trabalho por ciclo**, na sequência **metas → requisitos**. A criação de KPI
-  **nunca** chama o Ollama: ela grava o KPI + os 2 trabalhos numa única
-  transação e o agente executa as etapas depois.
+  trabalho por ciclo**, na sequência **metas → requisitos** — e a etapa
+  **tarefas** (sob demanda, via `generate-tasks`), que só roda quando não há
+  etapa de metas em aberto. A criação de KPI **nunca** chama o Ollama: ela
+  grava o KPI + os 2 trabalhos numa única transação e o agente executa as
+  etapas depois.
 - **Status por etapa**: `CRIADO` → `Gerando Metas` → `Gerando Requisitos` →
   `PROCESSADO`, com `Falha Metas`/`Falha Requisitos` nos caminhos de falha —
   visíveis nas consultas (`erro_processamento` expõe o motivo em PT-BR).
-  Retry é **por etapa**, após cooldown (15 min até 5 falhas; 24 h da 6ª em
-  diante).
+  A geração de tarefas projeta o transitório `GERANDO_TAREFAS` e volta a
+  `PROCESSADO` em sucesso **e** em falha. Retry é **por etapa**, após
+  cooldown (15 min até 5 falhas; 24 h da 6ª em diante).
 - **Coerência de período (FR-008a)**: `periodo_referencia` (`AAAA-MM`) tem o
   prefixo de ano realinhado na geração ao ano de criação do KPI (fuso
   `America/Sao_Paulo`; ex.: `2023-07` → `2026-07`) — `meta` **não** tem coluna
@@ -171,16 +176,33 @@ execução.
 | GET | `/api/v1/health` | Health check |
 | POST | `/api/v1/kpis` | Criar KPI com `objetivo` (payload de 5 campos; grava KPI + 2 trabalhos numa transação e responde com exatamente 5 campos, `status = CRIADO`) |
 | GET | `/api/v1/kpis` | Listar KPIs ativos (cada item com `objetivo` e `status` por etapa) |
-| GET | `/api/v1/kpis/{id}` | Buscar KPI com metas, `objetivo`, status por etapa e requisitos vigentes (sem `kpi_analisado`) |
+| GET | `/api/v1/kpis/{id}` | Buscar KPI com metas, `objetivo`, status por etapa, requisitos vigentes (sem `kpi_analisado`) e o campo aditivo **`tarefas`** (presente só quando o KPI já gerou; lista completa, sem paginação) |
 | POST | `/api/v1/kpis/{id}/generate-structure` | Gerar Estrutura (Gerar metas/requisitos sob demanda com `reset*`; enfileira e responde ack assíncrono) |
+| POST | `/api/v1/kpis/{id}/generate-tasks` | Gerar Tarefas (sem corpo; enfileira a etapa `TAREFA` e responde ack assíncrono de 5 campos com `status = GERANDO_TAREFAS`) |
 
 Referência completa (payloads, respostas e códigos de status):
 [docs/endpoints.md](docs/endpoints.md).
+
+### Geração de tarefas (feature 006)
+
+- **Fluxo**: `POST .../generate-tasks` (sem corpo) → pré-condições em PT-BR
+  (400/404/409) → grava `GERANDO_TAREFAS` + trabalho `TAREFA` numa única
+  transação → ack imediato (o Ollama **não** é chamado na requisição). O
+  agente monta o prompt com a lista de metas, exige JSON
+  `{"tarefas":[{"titulo":"...","descricao":"..."}]}`, deduplica **por
+  descrição** e persiste a tabela `tarefa` em transação única — sucesso e
+  falha devolvem o KPI a `PROCESSADO` (a falha expõe `erro_processamento` e
+  grava **0 tarefas**).
+- **Proteções**: rechamada com tarefas já gravadas → 409 (trava derivada da
+  persistência); `resetMetas=true` para KPI com tarefas → 409; a FK
+  `ON DELETE RESTRICT` impede excluir o KPI com tarefas; tarefas são
+  snapshot imutável (nenhuma operação as atualiza ou apaga).
 
 ## Validação
 
 - Coleção de chamadas de validação: `scripts/postman_collection.json`
 - DDL do banco: `scripts/schema.sql`
+- Limpeza de dados da PoC (ordem das FKs): `scripts/reset.sql`
 - Configuração versionada do Ollama: `scripts/ollama.env`
 - Definição do modelo Ollama (recriação): `scripts/Modelfile`
 

@@ -449,3 +449,131 @@ func TestGenerateGoals_ContratoRequest(t *testing.T) {
 		t.Errorf("builder divergente: stream=%v temperature=%v", got.Stream, got.Temperature)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// T011 — US1: GenerateTasks (feature 006; research R1)
+// ---------------------------------------------------------------------------
+
+// GenerateTasks reusa o builder/transporte das demais etapas e devolve o
+// texto cru da resposta — a validação do JSON de tarefas é do serviço
+// (FR-005/FR-006; contracts §6).
+func TestGenerateTasks_ContratoRequestEDevolveRespostaCrua(t *testing.T) {
+	var got GenerateRequest
+	var gotPath, gotContentType string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotContentType = r.Header.Get("Content-Type")
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Errorf("corpo da requisição não é JSON válido: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"response":"{\"tarefas\":[{\"titulo\":\"T\",\"descricao\":\"D\"}]}"}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "llama3")
+	out, err := client.GenerateTasks(context.Background(),
+		"Metas:\n1. **2026-01**: Reduzir falhas")
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if gotPath != "/api/generate" {
+		t.Errorf("path esperado /api/generate, obteve %s", gotPath)
+	}
+	if gotContentType != "application/json" {
+		t.Errorf("Content-Type esperado application/json, obteve %s", gotContentType)
+	}
+	if got.Model != "llama3" {
+		t.Errorf("model esperado 'llama3', obteve %q", got.Model)
+	}
+	if got.Stream != false {
+		t.Errorf("stream deveria ser false (versão síncrona), obteve %v", got.Stream)
+	}
+	if got.Temperature != 0.3 {
+		t.Errorf("temperature esperada 0.3, obteve %v", got.Temperature)
+	}
+	// O prompt do serviço (lista numerada de metas) precisa chegar intacto.
+	if !strings.Contains(got.Prompt, "1. **2026-01**: Reduzir falhas") {
+		t.Errorf("prompt perdido no envio: %q", got.Prompt)
+	}
+	// O payload JSON de tarefas volta cru para o parse estrito do serviço.
+	if !strings.Contains(out, `"tarefas"`) {
+		t.Errorf("resposta deveria preservar o JSON de tarefas, obteve %q", out)
+	}
+}
+
+func TestGenerateTasks_UsaTimeoutDoBuilder(t *testing.T) {
+	// OLLAMA_TIMEOUT entra por NewClientWithTimeout (config) e vale para a
+	// geração de tarefas — Constituição V (nunca chamada sem timeout).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(3 * time.Second)
+		w.Write([]byte(`{"response":"{\"tarefas\":[]}"}`))
+	}))
+	defer srv.Close()
+
+	client := NewClientWithTimeout(srv.URL, "llama3", 1)
+	if client.HTTPClient.Timeout != time.Second {
+		t.Fatalf("timeout do builder divergente: %v", client.HTTPClient.Timeout)
+	}
+	if _, err := client.GenerateTasks(context.Background(), "{}"); err == nil {
+		t.Fatal("esperava erro de timeout")
+	} else if !strings.Contains(err.Error(), "Client.Timeout") &&
+		!strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Errorf("erro deveria citar timeout, obteve: %v", err)
+	}
+}
+
+func TestGenerateTasks_CancelamentoContexto(t *testing.T) {
+	recebido := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(recebido)
+		time.Sleep(2 * time.Second)
+		w.Write([]byte(`{"response":"tarde"}`))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-recebido
+		cancel()
+	}()
+
+	client := NewClient(srv.URL, "llama3")
+	if _, err := client.GenerateTasks(ctx, "{}"); err == nil {
+		t.Fatal("esperava erro após cancelamento do contexto")
+	}
+}
+
+func TestGenerateTasks_ErroTransporte(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close() // servidor cai antes da chamada
+
+	client := NewClient(url, "llama3")
+	_, err := client.GenerateTasks(context.Background(), "{}")
+	if err == nil {
+		t.Fatal("esperava erro de conexão")
+	}
+	if !strings.Contains(err.Error(), "erro ao chamar Ollama") {
+		t.Errorf("mensagem de erro inesperada: %v", err)
+	}
+}
+
+func TestGenerateTasks_StatusErro(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"error":"modelo não encontrado"}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "llama3")
+	_, err := client.GenerateTasks(context.Background(), "{}")
+	if err == nil {
+		t.Fatal("esperava erro para status 500")
+	}
+	if !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("erro deveria citar 'status 500', obteve: %v", err)
+	}
+}

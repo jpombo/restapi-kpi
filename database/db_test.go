@@ -846,3 +846,212 @@ func TestSaveRequisito_InsereSemStatusNemCriadoPor(t *testing.T) {
 			(*consultas)[0])
 	}
 }
+
+// ---------------------------------------------------------------------------
+// T005 — US1: helpers de persistência da tabela `tarefa`
+// (feature 006; data-model §Tabela `tarefa`; research R2/R3/R8)
+// ---------------------------------------------------------------------------
+
+func tarefasFixture() []models.Tarefa {
+	return []models.Tarefa{
+		{KPIID: 10, Titulo: "Revisar processo", Descricao: "Revisar o atual processo de falhas"},
+		{KPIID: 10, Titulo: "Mapear causas", Descricao: "Mapear as principais causas de falha"},
+	}
+}
+
+// mustBegin abre a transação do mock após ExpectBegin já registrado —
+// os helpers testados recebem *sql.Tx como parâmetro (mesmo seam das
+// demais transações do projeto).
+func mustBegin(t *testing.T, db *DB) *sql.Tx {
+	t.Helper()
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		t.Fatalf("falha ao abrir transação no mock: %v", err)
+	}
+	return tx
+}
+
+func TestInserirTarefasTx_TransacaoUnicaTodasOuNenhuma(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectBegin()
+	for range tarefasFixture() {
+		mock.ExpectExec("INSERT INTO tarefa").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+	}
+	tx := mustBegin(t, db)
+	if err := InserirTarefasTx(tx, tarefasFixture()); err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	// O commit é do chamador (FinalizarEtapaSucesso) — a helper só grava.
+	mock.ExpectCommit()
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit falhou: %v", err)
+	}
+}
+
+func TestInserirTarefasTx_FalhaNoMeio_NaoCommita(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectBegin()
+	// 1ª linha grava; 2ª falha (ex.: chave única) — o helper propaga o erro
+	// e NÃO commita: o rollback é do chamador (FinalizarEtapaSucesso).
+	mock.ExpectExec("INSERT INTO tarefa").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO tarefa").
+		WillReturnError(errors.New("Error 1062: Duplicate entry for key 'uq_tarefa_kpi_descricao'"))
+
+	err := InserirTarefasTx(mustBegin(t, db), tarefasFixture())
+	if err == nil {
+		t.Fatal("esperava erro quando a 2ª inserção falha")
+	}
+	if !strings.Contains(err.Error(), "erro ao inserir tarefa") {
+		t.Errorf("mensagem de erro inesperada: %v", err)
+	}
+}
+
+func TestInserirTarefasTx_ViolaChaveUnica_PropagaErro(t *testing.T) {
+	// Camada 2 do dedup (research R2): a chave única é a garantia final —
+	// a violação precisa chegar ao chamador para o rollback total.
+	db, mock := newMock(t)
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO tarefa").
+		WillReturnError(errors.New("Error 1062: Duplicate entry for key 'uq_tarefa_kpi_descricao'"))
+
+	err := InserirTarefasTx(mustBegin(t, db), tarefasFixture()[:1])
+	if err == nil {
+		t.Fatal("esperava erro de violação de uq_tarefa_kpi_descricao")
+	}
+}
+
+func TestInserirTarefasTx_SemParametrizacaoExterna(t *testing.T) {
+	db, mock, consultas := newMockComRegistro(t)
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO tarefa").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	tx := mustBegin(t, db)
+	if err := InserirTarefasTx(tx, tarefasFixture()[:1]); err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	mock.ExpectCommit()
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit falhou: %v", err)
+	}
+	if len(*consultas) == 0 {
+		t.Fatal("nenhum SQL registrado")
+	}
+	// Constituição II: valores entram por placeholder `?`, nunca interpolados.
+	if strings.Contains((*consultas)[0], "Revisar o atual processo") {
+		t.Errorf("INSERT de tarefa interpola valores em vez de parametrizar: %s", (*consultas)[0])
+	}
+}
+
+func TestListarTarefasPorKPI_OrdenadoPorInsercao(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).WillReturnRows(
+		sqlmock.NewRows([]string{"id", "kpi_id", "titulo", "descricao", "data_criacao"}).
+			AddRow(3, 10, "Tarefa A", "Descricao A", time.Now()).
+			AddRow(4, 10, "Tarefa B", "Descricao B", time.Now()),
+	)
+
+	tarefas, err := db.ListarTarefasPorKPI(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if len(tarefas) != 2 {
+		t.Fatalf("esperava 2 tarefas, obteve %d", len(tarefas))
+	}
+	if tarefas[0].ID != 3 || tarefas[0].Titulo != "Tarefa A" {
+		t.Errorf("1ª tarefa divergente: %+v", tarefas[0])
+	}
+	if tarefas[1].ID != 4 || tarefas[1].KPIID != 10 {
+		t.Errorf("2ª tarefa divergente: %+v", tarefas[1])
+	}
+}
+
+func TestListarTarefasPorKPI_SemTarefas_RetornaVazio(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "kpi_id", "titulo", "descricao", "data_criacao",
+		}))
+
+	tarefas, err := db.ListarTarefasPorKPI(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if len(tarefas) != 0 {
+		t.Errorf("KPI sem tarefas deveria devolver lista vazia, obteve %d", len(tarefas))
+	}
+}
+
+func TestListarTarefasPorKPI_FalhaDriver_NaoViraListaParcial(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectQuery("FROM tarefa").WillReturnError(errors.New("banco indisponível"))
+
+	if _, err := db.ListarTarefasPorKPI(10); err == nil {
+		t.Fatal("esperava erro de driver propagado (RN-14)")
+	}
+}
+
+func TestListarTarefasPorKPITx_UsaTransacaoRecebida(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectBegin()
+	tx := mustBegin(t, db)
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).WillReturnRows(
+		sqlmock.NewRows([]string{"id", "kpi_id", "titulo", "descricao", "data_criacao"}).
+			AddRow(1, 10, "A", "Descricao A", time.Now()),
+	)
+
+	tarefas, err := ListarTarefasPorKPITx(tx, 10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if len(tarefas) != 1 || tarefas[0].Descricao != "Descricao A" {
+		t.Errorf("resultado inesperado: %+v", tarefas)
+	}
+	mock.ExpectRollback()
+	_ = tx.Rollback()
+}
+
+func TestExisteTarefaPorKPI_TravaDerivadaDaPersistencia(t *testing.T) {
+	db, mock := newMock(t)
+
+	// ≥1 linha persistida engata a trava (research R3).
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"existe"}).AddRow(1))
+	existe, err := db.ExisteTarefaPorKPI(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if !existe {
+		t.Error("com tarefas persistidas a trava deveria estar engatada")
+	}
+
+	// 0 linhas não engata (semântica decidida em 25/11/2026).
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"existe"}).AddRow(0))
+	existe, err = db.ExisteTarefaPorKPI(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if existe {
+		t.Error("sem tarefas a trava não deveria estar engatada")
+	}
+}
+
+func TestExisteTarefaPorKPI_FalhaDriver_PropagaErro(t *testing.T) {
+	db, mock := newMock(t)
+
+	mock.ExpectQuery("SELECT EXISTS").WillReturnError(errors.New("banco indisponível"))
+
+	if _, err := db.ExisteTarefaPorKPI(10); err == nil {
+		t.Fatal("esperava erro de driver propagado")
+	}
+}

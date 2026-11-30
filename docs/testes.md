@@ -1,7 +1,7 @@
 # Testes — Execução, regras de negócio e contratos de fronteira
 
-**Feature**: 005-simplify-db-schema (atualização; base da 004/002/003) | **Data**:
-22/11/2026
+**Feature**: 006-kpi-tasks-ollama (atualização; base da 005/004/002/003) |
+**Data**: 30/11/2026
 
 Guia durável de execução e medição da suíte de testes unitários do projeto
 `restapi-kpi` (FR-008, FR-011). Um leitor consegue rodar a suíte e medir o
@@ -42,7 +42,8 @@ go tool cover -func=coverage.out | tail -n 1
   está bloqueada (SC-001/SC-002).
 - **Evidência**: o número exato é registrado na descrição do PR (FR-006).
   Resultado da medição desta feature (004): **84,9%** (medido em 18/11/2026);
-  da feature 005: **86,2%** (medido em 23/11/2026).
+  da feature 005: **86,2%** (medido em 23/11/2026); da feature 006: **86,2%**
+  (medido em 30/11/2026).
 - Para inspecionar linhas não cobertas:
   `go tool cover -html=coverage.out`.
 
@@ -103,6 +104,22 @@ PT-BR (FR-009).
 | RN-23 | Coerência de período (FR-008a/SC-013): prompt informa `ano_criacao`; a geração realinha o prefixo de ano de `periodo_referencia` ao ano de criação do KPI (fuso SP) **sem gravar `ano`** (FR-006/FR-008); merge com `reset=false` não emite `DELETE` por `ano` | `service.TestPromptMetas_RepassaAnoDeCriacao`, `service.TestGerarMetas_ForaAnoDaCriacaoDoKPI`, `service.TestGerarMetas_RealinhaPeriodoSemGravarAno`, `service.TestEtapa_SemReset_NaoEmiteDeletePorAno`, `models.TestAnoEmSP_UsaFusoDeSaoPaulo`, `models.TestRealinharAnoPeriodo_TrocaPrefixoAno` |
 | RN-24 | Prompt da etapa REQUISITO embute a instrução do shape JSON (`requisitos_tecnicos`/`requisitos_nao_funcionais`, categorias do catálogo, sem `kpi_analisado`) antes do JSON do KPI — modelos base sem system prompt customizado (espelho de `instrucaoMetas`; research R9) | `service.TestGerarRequisitos_PromptContemInstrucaoDeFormatoJSON` |
 
+### 4.2 Regras da feature 006 (etapa `TAREFA` + tabela `tarefa`)
+
+| ID | Regra | Sucesso | Falhas | Teste(s) |
+|----|-------|---------|--------|----------|
+| RN-25 | Geração de tarefas é assíncrona e o Ollama só é chamado na etapa: o endpoint valida as pré-condições na ordem do research R6, grava `GERANDO_TAREFAS` + trabalho `TAREFA` na mesma transação e retorna ack de 5 campos | ack 200 com os 5 campos | 404 inexistente; 409 sem metas / trava / em andamento / cooldown; 500 com rollback (nenhum trabalho gravado); Ollama **nunca** invocado no aceite | `handlers.TestGerarTarefas_Sucesso_200AckExatoCincoCampos`, `handlers.TestGerarTarefas_IDNaoNumerico_400`, `handlers.TestGerarTarefas_KPInexistente_404`, `handlers.TestGerarTarefas_Conflitos_409`, `handlers.TestGerarTarefas_FalhaInesperada_500`, `service.TestGerarTarefas_KPInexistente_404`, `service.TestGerarTarefas_SemMetas_409`, `service.TestGerarTarefas_TravaAtiva_409`, `service.TestGerarTarefas_StatusGerandoTarefas_409`, `service.TestGerarTarefas_ClaimAtivo_409`, `service.TestGerarTarefas_CooldownDaEtapaTarefa_409`, `service.TestGerarTarefas_CooldownDeOutraEtapa_NaoBloqueia`, `service.TestGerarTarefas_Sucesso_EnfileiraTarefaSemChamarOllama`, `service.TestGerarTarefas_FalhaInsert_Rollback` |
+| RN-26 | Etapa `TAREFA`: prompt com lista numerada de metas, parse estrito do JSON `{"tarefas":[...]}`, dedup por descrição (existentes do KPI + intra-resposta, primeira ocorrência vence) e persistência atômica — sucesso `PROCESSADO` + `CONCLUIDO` na mesma transação; falha `PROCESSADO` + `ultimo_erro` + trabalho `FALHA` + **0 tarefas**; resposta vazia conclui sem travar; sem metas o Ollama não é acionado | `service.TestExecutarEtapa_Tarefa_PromptNumeradoPersisteEConclui`, `service.TestPersistirTarefas_DedupExistenteEIntraResposta`, `service.TestExecutarEtapa_Tarefa_RespostaVazia_ConcluiSemTravar`, `service.TestEtapa_IniciarProjetaGerandoTarefas`, `service.TestDedupTarefas_*` | `service.TestExecutarEtapa_Tarefa_RespostaForaDoContrato_FalhaSemPersistir`, `service.TestExecutarEtapa_Tarefa_SemMetas_NaoChamaOllama`, `ollama.TestGenerateTasks_StatusErro`, `ollama.TestGenerateTasks_ErroTransporte`, `ollama.TestGenerateTasks_Timeout` |
+| RN-27 | Persistência de `tarefa`: transação única (todas ou nenhuma), queries parametrizadas, ordenação por inserção, chave única `uq_tarefa_kpi_descricao` como garantia final e trava derivada `EXISTS` | `database.TestInserirTarefasTx_TransacaoUnicaTodasOuNenhuma`, `database.TestListarTarefasPorKPI_OrdenadoPorInsercao`, `database.TestListarTarefasPorKPITx_UsaTransacaoRecebida`, `database.TestExisteTarefaPorKPI_TravaDerivadaDaPersistencia`, `database.TestInserirTarefasTx_SemParametrizacaoExterna` | `database.TestInserirTarefasTx_FalhaNoMeio_NaoCommita`, `database.TestInserirTarefasTx_ViolaChaveUnica_PropagaErro`, `database.TestListarTarefasPorKPI_FalhaDriver_NaoViraListaParcial`, `database.TestExisteTarefaPorKPI_FalhaDriver_PropagaErro` |
+| RN-28 | Elegibilidade/sequência da etapa `TAREFA`: bloqueada **apenas** por trabalho `META` aberto do mesmo KPI (`REQUISITO` aberto não bloqueia); `FALHA` respeita o cooldown 15 min/24 h; retomada genérica re-enfileira `EM_PROCESSAMENTO` (inclusive `TAREFA`) | `service.TestElegivelTrabalho_Tarefa_BloqueadaApenasPorMetaAberta`, `service.TestElegivelTrabalho_Tarefa_FalhaRespeitaCooldown`, `service.TestAgente_Run_RetornaAoCancelar` | — |
+| RN-29 | Consulta por ID expõe o campo aditivo `tarefas` (`omitempty`, lista completa em ordem de inserção, 4 campos, `data_criacao` em `dd/mm/aaaa HH:mm`); a **lista** de KPIs não muda | `handlers.TestGetKPI_ComTarefas_CampoPresenteComShapeContrato`, `handlers.TestGetKPI_SemTarefas_CampoOmitido`, `handlers.TestGetAllKPIs_SemCampoTarefas`, `service.TestGetTarefasByKPI_ConverteParaTaskResponse`, `service.TestGetTarefasByKPI_NuncaGerou_RetornaNil`, `models.TestCompleteKPIResponse_Tarefas_OmitidoQuandoVazio` | `handlers.TestGetKPI_FalhaAoBuscarTarefas_500`, `service.TestGetTarefasByKPI_FalhaDriver_PropagaErro` |
+| RN-30 | Proteções: `resetMetas=true` com tarefas → 409 **antes** de qualquer transação (metas e tarefas intactas); `generate-structure` durante `GERANDO_TAREFAS` → 409 por status; contrato shapes e constantes (`StatusGerandoTarefas`, `TrabalhoTipoTarefa`, ack de 5 campos) | `service.TestGerarEstrutura_ResetMetasSemTarefas_SegueNormalmente` (segue), `models.TestConstantes_Tarefa_Contrato006`, `models.TestGerarTarefasResponse_AckExatamenteCincoCampos` | `service.TestGerarEstrutura_ResetMetasComTarefas_409`, `service.TestGerarEstrutura_StatusGerandoTarefas_409`, `handlers.TestGerarEstrutura_ResetMetasComTarefas_409` |
+
+Fronteira Ollama da etapa de tarefas (espelho da §5.6):
+`ollama.TestGenerateTasks_ContratoRequestEDevolveRespostaCrua`,
+`ollama.TestGenerateTasks_UsaTimeoutDoBuilder`,
+`ollama.TestGenerateTasks_CancelamentoContexto`.
+
 ## 5. Contratos e condicionais de fronteira (FR-003/SC-004)
 
 Por ponto de entrada, os testes validam **apenas** (a) contratos de envio dos
@@ -154,26 +171,38 @@ interna. Espelho de
 - **Envio**: sem corpo. Sucesso → 200 `{"success": true, "data": [...],
   "count": N}`; cada item inclui **`objetivo`** (FR-018) e `status` por etapa
   (`CRIADO` \| `Gerando Metas` \| `Falha Metas` \| `Gerando Requisitos` \|
-  `Falha Requisitos` \| `PROCESSADO`); `erro_processamento` presente
-  **⇔** `status` começa com `Falha` (`omitempty`; FR-010/FR-018).
+  `Falha Requisitos` \| `GERANDO_TAREFAS` \| `PROCESSADO`);
+  `erro_processamento` presente **sempre que houver** `ultimo_erro`
+  (`omitempty`; FR-010/FR-018: nos status `Falha *` **e** também em
+  `PROCESSADO`/`GERANDO_TAREFAS` após falha da etapa `TAREFA` — feature 006).
+  A lista é inalterada pela feature 006: **nenhum item** expõe `tarefas`
+  (FR-011).
 - **Erros**: serviço falha → 500 com `Erro ao buscar KPIs: ...`.
 - **Testes**: `handlers.TestGetAllKPIs_Sucesso`,
   `handlers.TestGetAllKPIs_Vazio`, `handlers.TestGetAllKPIs_ErroServico`,
   `handlers.TestGetAllKPIs_ItensContemStatus`,
-  `handlers.TestGetAllKPIs_ItensContemObjetivo`.
+  `handlers.TestGetAllKPIs_ItensContemObjetivo`,
+  `handlers.TestGetAllKPIs_SemCampoTarefas`.
 
 ### 5.3 `GET /api/v1/kpis/{id}`
 
 - **Envio**: `id` numérico na rota. Sucesso → 200 `CompleteKPIResponse` com
   `kpi.objetivo` (FR-018), `kpi.status` por etapa e `kpi.erro_processamento`
-  (⇔ `status` começa com `Falha`) — contrato §4;
+  (presente **sempre que houver** `ultimo_erro` — nos status `Falha *` **e**
+  também em `PROCESSADO` após falha da etapa `TAREFA`; FR-010/FR-018,
+  contracts de tarefas §2) — contrato §4;
   `requisitos_gerados` com o conjunto vigente reconstruído do banco quando
   houver, **omitido** para KPI nunca processado (SC-009) — a lista §5.2 não
   inclui requisitos. **Não contém `kpi_analisado`** (FR-016 — campo removido).
+  Campo aditivo **`tarefas`** (FR-011; contracts de tarefas §4): presente com
+  a lista completa em ordem de inserção (`id` crescente), **sem paginação**,
+  cada item com exatamente `id`, `titulo`, `descricao` e `data_criacao`
+  (`dd/mm/aaaa HH:mm`); **omitido** (`omitempty`) enquanto o KPI nunca gerou
+  tarefas.
 - **Erros**: `id` não numérico → 400 `ID inválido`; KPI inexistente
   (`sql.ErrNoRows`) → 404 iniciando `KPI não encontrado: ...`; falha de
   driver/timeout → 500 `Erro ao buscar KPI: ...` (BL-0010); falha ao ler
-  requisitos → 500.
+  requisitos → 500; falha ao ler tarefas → 500 `Erro ao buscar tarefas: ...`.
 - **Testes**: `handlers.TestGetKPI_IDInvalido`,
   `handlers.TestGetKPI_NaoEncontrado`, `handlers.TestGetKPI_FalhaDriver_500`,
   `handlers.TestGetKPI_Sucesso`,
@@ -181,6 +210,9 @@ interna. Espelho de
   `handlers.TestGetKPI_StatusEtapa_GerandoMetas`,
   `handlers.TestGetKPI_FalhaAoBuscarRequisitos_500`,
   `handlers.TestGetKPI_StatusVisivelEDivididoPorStatus`,
+  `handlers.TestGetKPI_ComTarefas_CampoPresenteComShapeContrato`,
+  `handlers.TestGetKPI_SemTarefas_CampoOmitido`,
+  `handlers.TestGetKPI_FalhaAoBuscarTarefas_500`,
   `service.TestGetRequisitosByKPI_SeparaTiposERetornaConjunto`,
   `service.TestGetRequisitosByKPI_SeparaPorTipoRequisitoTextual`,
   `service.TestGetRequisitosByKPI_SemRequisitos_RetornaNil`,
@@ -188,10 +220,17 @@ interna. Espelho de
   `service.TestGetRequisitosByKPI_FalhaQuery`,
   `service.TestGetKPIWithMetas_Success`,
   `service.TestGetKPIWithMetas_NaoEncontrado`,
+  `service.TestGetTarefasByKPI_ConverteParaTaskResponse`,
+  `service.TestGetTarefasByKPI_NuncaGerou_RetornaNil`,
+  `service.TestGetTarefasByKPI_FalhaDriver_PropagaErro`,
   `database.TestListarRequisitosPorKPI_Success`,
   `database.TestListarRequisitosPorKPI_Vazio`,
   `database.TestListarRequisitosPorKPI_SemJoinDeCatalogo`,
-  `database.TestListarRequisitosPorKPI_FalhaQuery`.
+  `database.TestListarRequisitosPorKPI_FalhaQuery`,
+  `database.TestListarTarefasPorKPI_OrdenadoPorInsercao`,
+  `database.TestListarTarefasPorKPI_SemTarefas_RetornaVazio`,
+  `database.TestListarTarefasPorKPI_FalhaDriver_NaoViraListaParcial`,
+  `database.TestListarTarefasPorKPITx_UsaTransacaoRecebida`.
 
 ### 5.4 `POST /api/v1/kpis/{id}/generate-structure` (Gerar Estrutura)
 
@@ -207,7 +246,7 @@ interna. Espelho de
 |-------|--------|-------|
 | JSON inválido / campo obrigatório ausente / `id` não numérico / `id` divergente da rota / `tipo` ausente ou inválido / campo fora do escopo do `tipo` / resets sem os campos condicionais / META em aberto para `tipo=requisito` | 400 | mensagens PT-BR nomeando a causa (ex.: `campo 'objetivo' é obrigatório`, `informe o objetivo: obrigatório quando resetMetas=true`, `id do corpo difere do id da rota`, `as metas do KPI ainda não foram geradas com sucesso`) |
 | KPI inexistente | 404 | `KPI não encontrado: <id>` |
-| Claim ativo ou cooldown da etapa | 409 | `Já há um processamento em andamento para este KPI` / `Novo processamento disponível após <dd/mm/yyyy HH:mm>` |
+| Claim ativo, cooldown da etapa, status `GERANDO_TAREFAS` ou `resetMetas=true` com tarefas geradas | 409 | `Já há um processamento em andamento para este KPI` / `Novo processamento disponível após <dd/mm/yyyy HH:mm>` / `Não é possível resetar metas: o KPI possui tarefas geradas` (FR-012) |
 | Falha de transação/persistência | 500 | envelope padrão; rollback — nenhum trabalho gravado |
 
 - **Testes** (validações 400): `handlers.TestGerarEstrutura_IDNaoNumerico_400`,
@@ -220,7 +259,8 @@ interna. Espelho de
   `handlers.TestGerarEstrutura_TipoRequisitoComCamposDeMeta_400`,
   `handlers.TestGerarEstrutura_MetasPendentes_400`;
   **404**: `handlers.TestGerarEstrutura_KPInexistente_404`;
-  **409**: `handlers.TestGerarEstrutura_Conflitos_409`;
+  **409**: `handlers.TestGerarEstrutura_Conflitos_409`,
+  `handlers.TestGerarEstrutura_ResetMetasComTarefas_409`;
   **200**: `handlers.TestGerarEstrutura_Sucesso_200AckExato`;
   **serviço** (defesa em profundidade, enqueue, snapshot, bloqueio, 409):
   `service.TestGerarEstrutura_DefesaValidacoesAntesDoBanco`,
@@ -229,7 +269,10 @@ interna. Espelho de
   `service.TestGerarEstrutura_TipoRequisito_EnfileiraQuantidadesNoSnapshot`,
   `service.TestGerarEstrutura_RequisitoComMetasEmAberto_Bloqueado`,
   `service.TestGerarEstrutura_ClaimAtivo_409`,
-  `service.TestGerarEstrutura_CooldownAtivo_409`.
+  `service.TestGerarEstrutura_CooldownAtivo_409`,
+  `service.TestGerarEstrutura_ResetMetasComTarefas_409`,
+  `service.TestGerarEstrutura_ResetMetasSemTarefas_SegueNormalmente`,
+  `service.TestGerarEstrutura_StatusGerandoTarefas_409`.
 
 ### 5.5 `GET /api/v1/health`
 
@@ -268,11 +311,46 @@ interna. Espelho de
   `ollama.TestGenerateGoals_ContratoRequest`,
   `ollama.TestGenerateGoals_CancelamentoContexto`,
   `ollama.TestGenerateGoals_TimeoutCliente`,
+  `ollama.TestGenerateTasks_ContratoRequestEDevolveRespostaCrua`,
+  `ollama.TestGenerateTasks_UsaTimeoutDoBuilder`,
+  `ollama.TestGenerateTasks_CancelamentoContexto`,
+  `ollama.TestGenerateTasks_ErroTransporte`,
+  `ollama.TestGenerateTasks_StatusErro`,
   `ollama.TestNewClient_TimeoutPadrao`,
   `ollama.TestNewClientWithTimeout`.
 - As duas variantes de stream checam `resp.StatusCode` (status ≠ 200 → erro
   informando status e corpo, como a versão síncrona); ver
   `ollama.TestGenerateRequirementsStream_StatusErro` e §6.
+
+### 5.7 `POST /api/v1/kpis/{id}/generate-tasks` (Gerar Tarefas — feature 006)
+
+- **Envio**: **sem corpo** (apenas o `id` na rota; `Content-Type` não é
+  exigido). Sucesso → 200 com **exatamente os 5 campos** `success, message,
+  trabalho_id, kpi_id, status` (`"GERANDO_TAREFAS"`) — ack assíncrono; o
+  Ollama **não** é chamado nesta requisição (FR-004).
+- **Erros** (contracts de tarefas §3, ordem do research R6):
+
+| Falha | Status | Corpo |
+|-------|--------|-------|
+| `id` não numérico | 400 | `ID inválido` |
+| KPI inexistente | 404 | `KPI não encontrado: <id>` |
+| Sem metas (`CRIADO`/`Gerando Metas`/`Falha Metas`) | 409 | `KPI possui problemas: nenhuma meta registrada para geração de tarefas` |
+| Trava ativa (≥1 tarefa persistida) | 409 | `Tarefas já geradas para este KPI` |
+| Em andamento (`GERANDO_TAREFAS` ou claim ocupado) | 409 | `Já há um processamento em andamento para este KPI` |
+| Cooldown da etapa `TAREFA` em `FALHA` | 409 | `Novo processamento disponível após <dd/mm/yyyy HH:mm>` |
+| Falha inesperada de persistência | 500 | envelope padrão; rollback — nenhum trabalho gravado |
+
+- **Testes**: `handlers.TestGerarTarefas_Sucesso_200AckExatoCincoCampos`,
+  `handlers.TestGerarTarefas_IDNaoNumerico_400`,
+  `handlers.TestGerarTarefas_KPInexistente_404`,
+  `handlers.TestGerarTarefas_Conflitos_409`,
+  `handlers.TestGerarTarefas_FalhaInesperada_500`,
+  `routes.TestRotaGerarTarefas_RegistradaSobApiV1`,
+  `routes.TestRotaGerarTarefas_IDInvalido_400`,
+  `routes.TestRotaGerarTarefas_MetodoErrado_NaoEJSON`,
+  `models.TestGerarTarefasResponse_AckExatamenteCincoCampos`,
+  `models.TestConstantes_Tarefa_Contrato006`
+  (FR-001…FR-004/FR-009/FR-013; §4.1 RN-25/RN-30).
 
 ## 6. Defeitos descobertos pelos testes (FR-007)
 
@@ -334,18 +412,18 @@ registro durável em `.backlog` (não versionado).
 |---------|-------|
 | `config/config_test.go` | carga de configuração: `TestLoadConfig_NaoExpoeSenhaEmLog`, `TestLoadConfig_FallbackModelVersionado`, `TestLoadConfig_PrecedenciaEnvSobreFallback`, `TestLoadConfig_PrecedenciaProcessoSobreArquivos`, `TestLoadConfig_EnvInvalidoUsaFallback`, `TestLoadConfig_AvisaQuandoModelAusente`, `TestLoadConfig_ValorNaoNumericoUsaDefaultComAviso`, `TestLoadConfig_ValorNumericoValidoSemAviso` |
 | `routes/route_test.go` | Content-Type em 404/405 do mux e em respostas do serviço (BL-0014) |
-| `service/fakes_test.go` | dublê `RequirementGenerator` com gatilhos independentes por etapa (metas/requisitos) + fábrica sqlmock |
+| `service/fakes_test.go` | dublê `RequirementGenerator` com gatilhos independentes por etapa (metas/requisitos/**tarefas** — `tasksResponse`/`tasksErr`/`lastTasksPrompt`) + fábrica sqlmock |
 | `service/kpi_service_test.go` | regras RN-01…RN-07, RN-08, RN-12-base + pipeline 004: criação enfileira 2 trabalhos, transações de etapa (RN-17), Gerar Estrutura (RN-19), prompt/parse de metas (RN-20), instrução do prompt de
-requisitos (RN-24) e coerência de período (RN-23/FR-008a) + 005: domínios de requisito sem lookup (US1), persistir metas sem `DELETE` por ano e com normalização (US2); infra `TestMain` (log silenciado) e fixture `TestReqsJSONValido` |
+requisitos (RN-24) e coerência de período (RN-23/FR-008a) + 005: domínios de requisito sem lookup (US1), persistir metas sem `DELETE` por ano e com normalização (US2) + 006: `GerarTarefas` (RN-25), etapa `TAREFA` (RN-26), proteções `resetMetas`/`GERANDO_TAREFAS` (RN-30) e consulta `tarefas` (RN-29); infra `TestMain` (log silenciado) e fixture `TestReqsJSONValido` |
 | `service/normalizacao_test.go` | normalização pura de `categoria` e `tipo_meta_realizado` — domínio canônico, alias do vocabulário da IA, default fixo e determinismo (RN-09; FR-005/FR-009/FR-013) |
-| `service/dedup_test.go` | anti-duplicidade de metas/requisitos e merge com existentes (RN-18; FR-007) |
-| `service/retry_test.go` | elegibilidade/cooldown puros de KPI e de trabalho por etapa (RN-16; FR-006/FR-009/FR-013/FR-017) |
+| `service/dedup_test.go` | anti-duplicidade de metas/requisitos e merge com existentes (RN-18; FR-007) + dedup de **tarefas por descrição** (existentes do KPI + intra-resposta, primeira ocorrência vence — RN-26) |
+| `service/retry_test.go` | elegibilidade/cooldown puros de KPI e de trabalho por etapa (RN-16; FR-006/FR-009/FR-013/FR-017) + sequência e cooldown da etapa `TAREFA` (RN-28) |
 | `service/claims_test.go` | claims em memória: aquisição, liberação, concorrência (RN-16; FR-017) |
 | `service/agent_test.go` | ciclo do agente: sequência metas→requisitos, um trabalho por ciclo, falha interrompe, retomada, cancelamento (RN-15/RN-22; FR-009/FR-011/FR-012) |
-| `database/db_test.go` | RN-14 — queries parametrizadas e propagação de erro + colunas novas, fila `trabalho_geracao`, transação por etapa, dedup e NewDB/Ping (BL-0009) + 005: listagem/INSERT de requisito sem JOIN e sem colunas de catálogo/ociosas, metas sem coluna `ano` |
-| `handlers/kpi_handler_test.go` | RN-13 + contratos §5.1–§5.5 com dublê `KPIProvider` (criação de 5 campos, Gerar Estrutura, consultas com `objetivo`, metas sem a chave `ano` — FR-008) + 404/500 do GET por ID (BL-0010) |
-| `models/models_test.go` | data/hora PT-BR da Constituição VI: `TestFormatDataHoraPTBR_ConverteParaSaoPaulo`, `TestKPIResponse_MarshalJSON_CreatedAtPTBR`, `TestCompleteKPIResponse_MarshalJSON_HerdaCreatedAtPTBR` + round-trip e omitempty de `GeneratedRequirements` (`TestGeneratedRequirements_RoundTrip_TiposNomeados`, `TestGeneratedRequirements_MarshalJSON_OmiteConjuntosVazios`) + fuso/realinhamento de ano (RN-23/FR-008a: `TestAnoEmSP_UsaFusoDeSaoPaulo`, `TestRealinharAnoPeriodo_TrocaPrefixoAno`) |
-| `ollama/client_test.go` | contrato §5.6 com `httptest` (requisitos, metas, streaming e cancelamento de ctx) |
+| `database/db_test.go` | RN-14 — queries parametrizadas e propagação de erro + colunas novas, fila `trabalho_geracao`, transação por etapa, dedup e NewDB/Ping (BL-0009) + 005: listagem/INSERT de requisito sem JOIN e sem colunas de catálogo/ociosas, metas sem coluna `ano` + 006: `InserirTarefasTx` atômica, `ListarTarefasPorKPI`, trava `ExisteTarefaPorKPI` (RN-27) |
+| `handlers/kpi_handler_test.go` | RN-13 + contratos §5.1–§5.5 e §5.7 com dublê `KPIProvider` (criação de 5 campos, Gerar Estrutura, Gerar Tarefas, consultas com `objetivo`, metas sem a chave `ano` — FR-008, campo `tarefas` — FR-011) + 404/500 do GET por ID (BL-0010) |
+| `models/models_test.go` | data/hora PT-BR da Constituição VI: `TestFormatDataHoraPTBR_ConverteParaSaoPaulo`, `TestKPIResponse_MarshalJSON_CreatedAtPTBR`, `TestCompleteKPIResponse_MarshalJSON_HerdaCreatedAtPTBR` + round-trip e omitempty de `GeneratedRequirements` (`TestGeneratedRequirements_RoundTrip_TiposNomeados`, `TestGeneratedRequirements_MarshalJSON_OmiteConjuntosVazios`) + fuso/realinhamento de ano (RN-23/FR-008a: `TestAnoEmSP_UsaFusoDeSaoPaulo`, `TestRealinharAnoPeriodo_TrocaPrefixoAno`) + shapes da feature 006 (`TestConstantes_Tarefa_Contrato006`, `TestGerarTarefasResponse_AckExatamenteCincoCampos`, `TestCompleteKPIResponse_Tarefas_OmitidoQuandoVazio`, `TestTaskResponse_MarshalJSON_DataCriacaoPTBR`) |
+| `ollama/client_test.go` | contrato §5.6 com `httptest` (requisitos, metas, **tarefas**, streaming e cancelamento de ctx) |
 
 Interfaces estreitas que viabilizam os dublês (sem mudança de comportamento):
 `service.RequirementGenerator` e `handlers.KPIProvider`.

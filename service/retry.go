@@ -39,8 +39,9 @@ func Elegivel(status string, tentativas uint, dataUltimaTentativa, now time.Time
 //   - etapa: PENDENTE é sempre elegível; FALHA é elegível quando
 //     agora >= dataUltimaTentativa + Cooldown(tentativas) (mesma política de
 //     15 min/24 h do KPI); EM_PROCESSAMENTO e CONCLUIDO nunca são elegíveis;
-//   - sequência: um REQUISITO só é elegível quando não existe trabalho META
-//     do mesmo KPI em PENDENTE, EM_PROCESSAMENTO ou FALHA (metas→requisitos).
+//   - sequência: um REQUISITO ou uma TAREFA só é elegível quando não existe
+//     trabalho META do mesmo KPI em PENDENTE, EM_PROCESSAMENTO ou FALHA
+//     (metas → demais etapas; FR-004 — REQUISITO aberto não bloqueia TAREFA).
 //
 // `metasDoKPI` são os trabalhos META do mesmo KPI (restringidos pelo chamador;
 // metas de outros KPIs são ignoradas). Para um trabalho META a sequência não
@@ -61,7 +62,8 @@ func ElegivelTrabalho(t *models.TrabalhoGeracao, agora time.Time, metasDoKPI []*
 		return false
 	}
 
-	if t.Tipo == models.TrabalhoTipoRequisito && temMetaAberta(t.KPIID, metasDoKPI) {
+	if (t.Tipo == models.TrabalhoTipoRequisito || t.Tipo == models.TrabalhoTipoTarefa) &&
+		temMetaAberta(t.KPIID, metasDoKPI) {
 		return false
 	}
 	return true
@@ -69,9 +71,12 @@ func ElegivelTrabalho(t *models.TrabalhoGeracao, agora time.Time, metasDoKPI []*
 
 // temMetaAberta responde se existe algum trabalho META (do mesmo kpiID) em
 // PENDENTE, EM_PROCESSAMENTO ou FALHA — a etapa de metas ainda não concluiu.
+// A checagem de tipo é defesa em profundidade: mesmo com a lista do sweep
+// contendo outra etapa, apenas META bloqueia (FR-004 — REQUISITO/TAREFA
+// abertos não contam como meta em aberto).
 func temMetaAberta(kpiID uint, metas []*models.TrabalhoGeracao) bool {
 	for _, m := range metas {
-		if m == nil || m.KPIID != kpiID {
+		if m == nil || m.KPIID != kpiID || m.Tipo != models.TrabalhoTipoMeta {
 			continue
 		}
 		switch m.Status {

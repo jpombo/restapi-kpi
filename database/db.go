@@ -479,6 +479,44 @@ func ListarMetasPorKPITx(tx *sql.Tx, kpiID uint) ([]models.Meta, error) {
 	return metas, nil
 }
 
+// ListarMetasPorKPI devolve as metas COMPLETAS do KPI fora de transação —
+// base do prompt da etapa TAREFA (FR-005: lista numerada com observação e
+// valores). Ordem de inserção (id crescente) para prompt determinístico;
+// erro de driver propagado (RN-14 — nada de leitura parcial silenciosa).
+func (db *DB) ListarMetasPorKPI(kpiID uint) ([]models.Meta, error) {
+	rows, err := db.Conn.Query(
+		`SELECT id, kpi_id, periodo_referencia, valor_meta_numerica,
+		        valor_meta_percentual, valor_meta_min, valor_meta_max,
+		        tipo_meta_realizado, observacao
+		 FROM meta
+		 WHERE kpi_id = ?
+		 ORDER BY id`,
+		kpiID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var metas []models.Meta
+	for rows.Next() {
+		var m models.Meta
+		if err := rows.Scan(
+			&m.ID, &m.KPIID, &m.PeriodoReferencia,
+			&m.ValorMetaNumerica, &m.ValorMetaPercentual,
+			&m.ValorMetaMin, &m.ValorMetaMax,
+			&m.TipoMetaRealizado, &m.Observacao,
+		); err != nil {
+			return nil, err
+		}
+		metas = append(metas, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return metas, nil
+}
+
 // ListarRequisitosPorKPITx devolve id/kpi_id/codigo dos requisitos
 // existentes do KPI na transação — identidade do DedupRequisitos (FR-021).
 func ListarRequisitosPorKPITx(tx *sql.Tx, kpiID uint) ([]models.RequisitoKPI, error) {
@@ -537,4 +575,89 @@ func (db *DB) ReenfileirarTrabalhosInterrompidos() error {
 		return fmt.Errorf("erro ao reenfileirar trabalhos interrompidos: %w", err)
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Tarefa — persistência da tabela `tarefa` (feature 006; data-model §Tabela
+// `tarefa`; research R2/R3/R8)
+// ---------------------------------------------------------------------------
+
+// InserirTarefasTx grava o conjunto de tarefas da etapa dentro da
+// transação recebida — todas ou nenhuma (FR-006/FR-007, Constituição V).
+// Parâmetros 100% parametrizados (Constituição II); `data_criacao` nasce do
+// DEFAULT da coluna (snapshot imutável). A violação de
+// `uq_tarefa_kpi_descricao` propaga erro para o chamador dar rollback
+// completo — a chave única é a garantia final do dedup (research R2).
+func InserirTarefasTx(tx *sql.Tx, tarefas []models.Tarefa) error {
+	for i := range tarefas {
+		t := &tarefas[i]
+		if _, err := tx.Exec(
+			`INSERT INTO tarefa (kpi_id, titulo, descricao) VALUES (?, ?, ?)`,
+			t.KPIID, t.Titulo, t.Descricao,
+		); err != nil {
+			return fmt.Errorf("erro ao inserir tarefa: %w", err)
+		}
+	}
+	return nil
+}
+
+// colunasTarefa é o SELECT comum às leituras por KPI (ordem de persistência
+// — id crescente, contracts §4).
+const colunasTarefa = `SELECT id, kpi_id, titulo, descricao, data_criacao
+	FROM tarefa
+	WHERE kpi_id = ?`
+
+// ListarTarefasPorKPI devolve as tarefas do KPI em ordem de inserção
+// (FR-011 — lista completa, sem paginação); lista vazia quando o KPI nunca
+// gerou tarefas. Erro de driver é propagado (RN-14 — nada de leitura
+// parcial silenciosa).
+func (db *DB) ListarTarefasPorKPI(kpiID uint) ([]models.Tarefa, error) {
+	rows, err := db.Conn.Query(colunasTarefa+" ORDER BY id", kpiID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return varrerTarefas(rows)
+}
+
+// ListarTarefasPorKPITx devolve as tarefas do KPI dentro da transação
+// recebida — base do dedup por descrição da etapa (FR-008; research R2):
+// a leitura compartilha o snapshot da escrita.
+func ListarTarefasPorKPITx(tx *sql.Tx, kpiID uint) ([]models.Tarefa, error) {
+	rows, err := tx.Query(colunasTarefa+" ORDER BY id", kpiID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return varrerTarefas(rows)
+}
+
+// varrerTarefas converte o resultset em linhas de tarefa (RN-14: erro de
+// driver no meio do resultset não vira lista parcial silenciosa).
+func varrerTarefas(rows *sql.Rows) ([]models.Tarefa, error) {
+	var tarefas []models.Tarefa
+	for rows.Next() {
+		var t models.Tarefa
+		if err := rows.Scan(&t.ID, &t.KPIID, &t.Titulo, &t.Descricao, &t.DataCriacao); err != nil {
+			return nil, err
+		}
+		tarefas = append(tarefas, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tarefas, nil
+}
+
+// ExisteTarefaPorKPI responde se ≥1 tarefa já foi persistida para o KPI —
+// a trava ÚNICA derivada da própria persistência (FR-009; research R3),
+// sem coluna/flag duplicada em `kpi`.
+func (db *DB) ExisteTarefaPorKPI(kpiID uint) (bool, error) {
+	var existe int
+	if err := db.Conn.QueryRow(
+		`SELECT EXISTS(SELECT 1 FROM tarefa WHERE kpi_id = ?)`, kpiID,
+	).Scan(&existe); err != nil {
+		return false, fmt.Errorf("erro ao verificar tarefas do KPI %d: %w", kpiID, err)
+	}
+	return existe != 0, nil
 }

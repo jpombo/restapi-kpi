@@ -25,12 +25,26 @@ func (f *fakeProvider) GetRequisitosByKPI(uint) (*models.GeneratedRequirements, 
 	return nil, nil
 }
 
+func (f *fakeProvider) GetTarefasByKPI(uint) ([]models.TaskResponse, error) {
+	return nil, nil
+}
+
 func (f *fakeProvider) GetAllKPIs() ([]models.KPIResponse, error) {
 	return nil, nil
 }
 
 func (f *fakeProvider) GerarEstrutura(*models.GerarEstruturaRequest, uint) (*models.GerarEstruturaResponse, error) {
 	return nil, nil
+}
+
+func (f *fakeProvider) GerarTarefas(rotaID uint) (*models.GerarTarefasResponse, error) {
+	return &models.GerarTarefasResponse{
+		Success:    true,
+		Message:    "Geração de tarefas registrada com sucesso",
+		TrabalhoID: 1,
+		KPIID:      rotaID,
+		Status:     models.StatusGerandoTarefas,
+	}, nil
 }
 
 // BL-0014 (corrigido): 404 do mux (corpo texto) não pode sair com
@@ -89,5 +103,64 @@ func TestRotaServico_ContentTypeJSON(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Errorf("resposta do serviço deveria ser application/json, obteve %q", ct)
+	}
+}
+
+// T017 — US1: POST /api/v1/kpis/{id}/generate-tasks registrada no
+// subrouter /api/v1 (FR-001; contracts §3) e respondendo o ack.
+func TestRotaGerarTarefas_RegistradaSobApiV1(t *testing.T) {
+	router := SetupRoutes(handlers.NewKPIHandler(&fakeProvider{}))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/kpis/42/generate-tasks", nil)
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Errorf("ack deveria ser application/json, obteve %q", ct)
+	}
+	body := strings.TrimSpace(rec.Body.String())
+	for _, esperado := range []string{
+		`"success":true`, `"kpi_id":42`, `"trabalho_id":1`,
+		`"status":"GERANDO_TAREFAS"`,
+	} {
+		if !strings.Contains(body, esperado) {
+			t.Errorf("ack sem %s: %s", esperado, body)
+		}
+	}
+}
+
+// Sem corpo de requisição: id não numérico → 400 "ID inválido" (FR-013).
+func TestRotaGerarTarefas_IDInvalido_400(t *testing.T) {
+	router := SetupRoutes(handlers.NewKPIHandler(&fakeProvider{}))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/kpis/abc/generate-tasks", nil)
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("esperava 400, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "ID inválido") {
+		t.Errorf("mensagem 400 divergente: %s", body)
+	}
+}
+
+// O método GET na rota de geração não existe — mux responde 404/405 sem
+// Content-Type application/json (BL-0014).
+func TestRotaGerarTarefas_MetodoErrado_NaoEJSON(t *testing.T) {
+	router := SetupRoutes(handlers.NewKPIHandler(&fakeProvider{}))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/kpis/1/generate-tasks", nil)
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound {
+		t.Fatalf("esperava 404/405, obteve %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); strings.Contains(ct, "application/json") {
+		t.Errorf("resposta do mux não pode declarar application/json, obteve %q", ct)
 	}
 }

@@ -34,7 +34,9 @@ type fakeKPIProvider struct {
 	getFn            func(uint) (*models.KPI, []models.Meta, error)
 	listFn           func() ([]models.KPIResponse, error)
 	reqsFn           func(uint) (*models.GeneratedRequirements, error)
+	tarefasFn        func(uint) ([]models.TaskResponse, error)
 	gerarEstruturaFn func(*models.GerarEstruturaRequest, uint) (*models.GerarEstruturaResponse, error)
+	gerarTarefasFn   func(uint) (*models.GerarTarefasResponse, error)
 }
 
 func (f *fakeKPIProvider) CreateKPIWithMetasAndGenerateRequirements(req *models.CreateKPIRequest) (*models.CreateKPIResponse, error) {
@@ -69,11 +71,27 @@ func (f *fakeKPIProvider) GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequi
 	return f.reqsFn(kpiID)
 }
 
+// GetTarefasByKPI segue o mesmo padrão de GetRequisitosByKPI: sem gatilho
+// o KPI "nunca gerou tarefas" — o campo `tarefas` fica omitido (FR-011).
+func (f *fakeKPIProvider) GetTarefasByKPI(kpiID uint) ([]models.TaskResponse, error) {
+	if f.tarefasFn == nil {
+		return nil, nil
+	}
+	return f.tarefasFn(kpiID)
+}
+
 func (f *fakeKPIProvider) GerarEstrutura(req *models.GerarEstruturaRequest, rotaID uint) (*models.GerarEstruturaResponse, error) {
 	if f.gerarEstruturaFn == nil {
 		panic("GerarEstrutura não deveria ser chamado")
 	}
 	return f.gerarEstruturaFn(req, rotaID)
+}
+
+func (f *fakeKPIProvider) GerarTarefas(rotaID uint) (*models.GerarTarefasResponse, error) {
+	if f.gerarTarefasFn == nil {
+		panic("GerarTarefas não deveria ser chamado")
+	}
+	return f.gerarTarefasFn(rotaID)
 }
 
 // ---------------------------------------------------------------------------
@@ -786,6 +804,164 @@ func TestGetKPI_FalhaAoBuscarRequisitos_500(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// T018 — US2: campo `tarefas` em GET /kpis/{id} (FR-011;
+// contracts/kpi-tasks-api.md §4) — aditivo, omitempty, sem paginação
+// ---------------------------------------------------------------------------
+
+// getKPIBase monta um KPI de consulta já processado (cenário em que tarefas
+// podem existir) para os testes do campo `tarefas`.
+func getKPIBase() *models.KPI {
+	return &models.KPI{
+		ID: 10, IndicadorID: 1, Nome: "KPI Teste",
+		Objetivo: "Reduzir falhas", Ativo: true,
+		DataCriacao: time.Now(), Status: models.StatusProcessado,
+	}
+}
+
+// Com tarefas persistidas o campo aparece com os 4 campos do contrato, em
+// ordem de persistência (id crescente) e `data_criacao` em dd/mm/yyyy HH:mm.
+func TestGetKPI_ComTarefas_CampoPresenteComShapeContrato(t *testing.T) {
+	criacao := time.Date(2026, 11, 25, 14, 30, 0, 0, time.UTC)
+	fake := &fakeKPIProvider{
+		getFn: func(id uint) (*models.KPI, []models.Meta, error) {
+			return getKPIBase(), nil, nil
+		},
+		tarefasFn: func(id uint) ([]models.TaskResponse, error) {
+			if id != 10 {
+				t.Errorf("ID repassado ao serviço de tarefas: %d, esperado 10", id)
+			}
+			return []models.TaskResponse{
+				{ID: 1, Titulo: "Revisar processo", Descricao: "Revisar o monitoramento", DataCriacao: criacao},
+				{ID: 2, Titulo: "Mapear falhas", Descricao: "Mapear os motivos de falha", DataCriacao: criacao},
+			}, nil
+		},
+	}
+	h := NewKPIHandler(fake).GetKPI
+	rec := doRequest(t, h, http.MethodGet, "", map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	tarefas, ok := body["tarefas"].([]interface{})
+	if !ok {
+		t.Fatalf("campo tarefas ausente na resposta: %s", rec.Body.String())
+	}
+	if len(tarefas) != 2 {
+		t.Fatalf("esperava 2 tarefas, obteve %d", len(tarefas))
+	}
+	esperados := []struct {
+		id     float64
+		titulo string
+	}{
+		{1, "Revisar processo"},
+		{2, "Mapear falhas"},
+	}
+	for i, item := range tarefas {
+		tarefa, ok := item.(map[string]interface{})
+		if !ok {
+			t.Fatalf("tarefa %d não é objeto: %v", i, item)
+		}
+		// Shape exato do contrato §4 — nada além dos 4 campos.
+		for chave := range tarefa {
+			switch chave {
+			case "id", "titulo", "descricao", "data_criacao":
+			default:
+				t.Errorf("tarefa %d com chave fora do contrato: %q", i, chave)
+			}
+		}
+		if tarefa["id"] != esperados[i].id || tarefa["titulo"] != esperados[i].titulo {
+			t.Errorf("tarefa %d divergente: %v", i, tarefa)
+		}
+		data, _ := tarefa["data_criacao"].(string)
+		if !reDataHoraPTBR.MatchString(data) {
+			t.Errorf("data_criacao %q fora do padrão PT-BR dd/mm/yyyy HH:mm (Constituição VI)", data)
+		}
+	}
+}
+
+// KPI que nunca gerou tarefas: `omitempty` mantém o campo ausente —
+// clientes legados continuam válidos (FR-011).
+func TestGetKPI_SemTarefas_CampoOmitido(t *testing.T) {
+	fake := &fakeKPIProvider{
+		getFn: func(id uint) (*models.KPI, []models.Meta, error) {
+			return getKPIBase(), nil, nil
+		},
+		tarefasFn: func(id uint) ([]models.TaskResponse, error) {
+			return nil, nil
+		},
+	}
+	h := NewKPIHandler(fake).GetKPI
+	rec := doRequest(t, h, http.MethodGet, "", map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if _, ok := body["tarefas"]; ok {
+		t.Errorf("tarefas não deveria aparecer quando nunca gerado: %v", body["tarefas"])
+	}
+}
+
+// Falha de leitura das tarefas (banco indisponível) não vira 200 incompleto:
+// 500 com mensagem PT-BR e detalhe no log (espelho do requisito de
+// requisitos — T048).
+func TestGetKPI_FalhaAoBuscarTarefas_500(t *testing.T) {
+	logs := captureLog(t)
+	fake := &fakeKPIProvider{
+		getFn: func(id uint) (*models.KPI, []models.Meta, error) {
+			return getKPIBase(), nil, nil
+		},
+		tarefasFn: func(id uint) ([]models.TaskResponse, error) {
+			return nil, errors.New("banco indisponível")
+		},
+	}
+	h := NewKPIHandler(fake).GetKPI
+	rec := doRequest(t, h, http.MethodGet, "", map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("esperava 500, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	msg, _ := body["error"].(string)
+	if !strings.Contains(msg, "Erro ao buscar tarefas:") {
+		t.Errorf("erro deveria citar a falha de leitura de tarefas, obteve %q", msg)
+	}
+	if !strings.Contains(logs.String(), "banco indisponível") {
+		t.Errorf("detalhe do erro deveria estar no log, obteve %q", logs.String())
+	}
+}
+
+// A lista de KPIs é inalterada (FR-011): nenhum item carrega `tarefas`.
+func TestGetAllKPIs_SemCampoTarefas(t *testing.T) {
+	fake := &fakeKPIProvider{
+		listFn: func() ([]models.KPIResponse, error) {
+			return []models.KPIResponse{
+				{ID: 10, Nome: "KPI A", Status: models.StatusProcessado},
+				{ID: 11, Nome: "KPI B", Status: models.StatusCriado},
+			}, nil
+		},
+	}
+	h := NewKPIHandler(fake).GetAllKPIs
+	rec := doRequest(t, h, http.MethodGet, "", nil)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d", rec.Code)
+	}
+	body := decodeBody(t, rec)
+	itens, ok := body["data"].([]interface{})
+	if !ok || len(itens) != 2 {
+		t.Fatalf("esperava 2 itens na lista, obteve: %v", body["data"])
+	}
+	for i, item := range itens {
+		kpi, _ := item.(map[string]interface{})
+		if _, tem := kpi["tarefas"]; tem {
+			t.Errorf("item %d da lista não pode expor tarefas: %v", i, kpi)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // GET /health
 // ---------------------------------------------------------------------------
 
@@ -1090,6 +1266,32 @@ func TestGerarEstrutura_Conflitos_409(t *testing.T) {
 	}
 }
 
+// T021/US3 — resetMetas=true para KPI com tarefas → 409 com a mensagem do
+// erro tipado (FR-012; contracts §5) e nenhum dado alterado (o serviço
+// rejeita antes de qualquer transação).
+func TestGerarEstrutura_ResetMetasComTarefas_409(t *testing.T) {
+	fake := &fakeKPIProvider{
+		gerarEstruturaFn: func(req *models.GerarEstruturaRequest, rotaID uint) (*models.GerarEstruturaResponse, error) {
+			if !req.ResetMetas {
+				t.Errorf("resetMetas não repassado: %+v", req)
+			}
+			return nil, service.ErrResetBloqueadoPorTarefas
+		},
+	}
+	h := NewKPIHandler(fake).GerarEstrutura
+	rec := doRequest(t, h, http.MethodPost,
+		`{"id":10,"tipo":"meta","resetMetas":true,"objetivo":"Novo objetivo"}`,
+		map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("esperava 409, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if msg, _ := body["error"].(string); msg != "Não é possível resetar metas: o KPI possui tarefas geradas" {
+		t.Errorf("mensagem divergente: %v", body["error"])
+	}
+}
+
 func TestGerarEstrutura_Sucesso_200AckExato(t *testing.T) {
 	fake := &fakeKPIProvider{
 		gerarEstruturaFn: func(req *models.GerarEstruturaRequest, rotaID uint) (*models.GerarEstruturaResponse, error) {
@@ -1144,5 +1346,140 @@ func TestGerarEstrutura_Sucesso_200AckExato(t *testing.T) {
 		payload["tipo"] != "requisito" ||
 		payload["status"] != "PENDENTE" {
 		t.Errorf("valores do ack divergentes: %+v", payload)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T007 — US1: contrato do handler Gerar Tarefas (FR-001/FR-013;
+// contracts/kpi-tasks-api.md §3 — sem corpo de requisição)
+// ---------------------------------------------------------------------------
+
+// gerarTarefasHandler monta o handler com o fake do serviço; fn nil deixa o
+// fake panicsar — qualquer chamada ao serviço num teste de validação é erro.
+func gerarTarefasHandler(t *testing.T, fn func(uint) (*models.GerarTarefasResponse, error)) http.HandlerFunc {
+	t.Helper()
+	return NewKPIHandler(&fakeKPIProvider{gerarTarefasFn: fn}).GerarTarefas
+}
+
+func TestGerarTarefas_Sucesso_200AckExatoCincoCampos(t *testing.T) {
+	h := gerarTarefasHandler(t, func(rotaID uint) (*models.GerarTarefasResponse, error) {
+		if rotaID != 10 {
+			t.Errorf("rotaID repassado divergente: %d", rotaID)
+		}
+		return &models.GerarTarefasResponse{
+			Success:    true,
+			Message:    "Geração de tarefas registrada com sucesso",
+			TrabalhoID: 17,
+			KPIID:      10,
+			Status:     models.StatusGerandoTarefas,
+		}, nil
+	})
+
+	// FR-001: NENHUM corpo de requisição — apenas o id da rota.
+	rec := doRequest(t, h, http.MethodPost, "", map[string]string{"id": "10"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	payload := decodeBody(t, rec)
+
+	chaves := make([]string, 0, len(payload))
+	for k := range payload {
+		chaves = append(chaves, k)
+	}
+	sort.Strings(chaves)
+	// Constituição I: exatamente os 5 campos do contrato (sem `tipo`).
+	espiradas := []string{"kpi_id", "message", "status", "success", "trabalho_id"}
+	if len(chaves) != len(espiradas) {
+		t.Fatalf("ack deveria ter exatamente 5 campos, obteve %v", chaves)
+	}
+	for i, k := range espiradas {
+		if chaves[i] != k {
+			t.Fatalf("campos do ack divergentes: esperava %v, obteve %v", espiradas, chaves)
+		}
+	}
+	if payload["success"] != true ||
+		payload["message"] != "Geração de tarefas registrada com sucesso" ||
+		payload["trabalho_id"] != float64(17) ||
+		payload["kpi_id"] != float64(10) ||
+		payload["status"] != "GERANDO_TAREFAS" {
+		t.Errorf("valores do ack divergentes: %+v", payload)
+	}
+}
+
+func TestGerarTarefas_IDNaoNumerico_400(t *testing.T) {
+	h := gerarTarefasHandler(t, func(uint) (*models.GerarTarefasResponse, error) {
+		t.Error("serviço não deveria ser chamado com id inválido")
+		return nil, nil
+	})
+	rec := doRequest(t, h, http.MethodPost, "", map[string]string{"id": "abc"})
+	assertErro400(t, rec, "ID inválido")
+}
+
+func TestGerarTarefas_KPInexistente_404(t *testing.T) {
+	h := gerarTarefasHandler(t, func(rotaID uint) (*models.GerarTarefasResponse, error) {
+		return nil, fmt.Errorf("%w: %d", service.ErrKPINaoEncontrado, rotaID)
+	})
+	rec := doRequest(t, h, http.MethodPost, "", map[string]string{"id": "999"})
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("esperava 404, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	msg, _ := decodeBody(t, rec)["error"].(string)
+	if !strings.HasPrefix(msg, "KPI não encontrado") {
+		t.Errorf("mensagem 404 divergente: %q", msg)
+	}
+}
+
+func TestGerarTarefas_Conflitos_409(t *testing.T) {
+	casos := []struct {
+		nome string
+		err  error
+		msg  string
+	}{
+		{"sem metas", service.ErrSemMetasParaTarefas,
+			"KPI possui problemas: nenhuma meta registrada para geração de tarefas"},
+		{"trava ativa", service.ErrTarefasJaGeradas,
+			"Tarefas já geradas para este KPI"},
+		{"em andamento", service.ErrKPIEmProcessamento,
+			"Já há um processamento em andamento para este KPI"},
+		{"cooldown da etapa tarefa", func() error {
+			sp, err := time.LoadLocation("America/Sao_Paulo")
+			if err != nil {
+				t.Fatalf("fuso America/Sao_Paulo indisponível: %v", err)
+			}
+			return service.NovoCooldownAtivo(
+				time.Date(2026, 11, 13, 14, 30, 0, 0, sp))
+		}(), "Novo processamento disponível após 13/11/2026 14:30"},
+	}
+	for _, tc := range casos {
+		t.Run(tc.nome, func(t *testing.T) {
+			h := gerarTarefasHandler(t, func(uint) (*models.GerarTarefasResponse, error) {
+				return nil, tc.err
+			})
+			rec := doRequest(t, h, http.MethodPost, "", map[string]string{"id": "10"})
+
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("esperava 409, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+			}
+			msg, _ := decodeBody(t, rec)["error"].(string)
+			if msg != tc.msg {
+				t.Errorf("mensagem divergente: esperava %q, obteve %q", tc.msg, msg)
+			}
+		})
+	}
+}
+
+func TestGerarTarefas_FalhaInesperada_500(t *testing.T) {
+	h := gerarTarefasHandler(t, func(uint) (*models.GerarTarefasResponse, error) {
+		return nil, errors.New("banco indisponível")
+	})
+	rec := doRequest(t, h, http.MethodPost, "", map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("esperava 500, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	msg, _ := decodeBody(t, rec)["error"].(string)
+	if !strings.HasPrefix(msg, "Erro ao registrar geração de tarefas: ") {
+		t.Errorf("mensagem 500 divergente: %q", msg)
 	}
 }

@@ -23,7 +23,9 @@ type KPIProvider interface {
 	GetKPIWithMetas(kpiID uint) (*models.KPI, []models.Meta, error)
 	GetAllKPIs() ([]models.KPIResponse, error)
 	GetRequisitosByKPI(kpiID uint) (*models.GeneratedRequirements, error)
+	GetTarefasByKPI(kpiID uint) ([]models.TaskResponse, error)
 	GerarEstrutura(req *models.GerarEstruturaRequest, rotaID uint) (*models.GerarEstruturaResponse, error)
+	GerarTarefas(rotaID uint) (*models.GerarTarefasResponse, error)
 }
 
 type KPIHandler struct {
@@ -120,13 +122,25 @@ func (h *KPIHandler) GetKPI(w http.ResponseWriter, r *http.Request) {
 		response.Requisitos = reqs
 	}
 
+	// T020/US2 — campo aditivo `tarefas` (FR-011; contracts/
+	// kpi-tasks-api.md §4): presente apenas quando o KPI já gerou
+	// (omitempty), lista completa em ordem de persistência, sem paginação.
+	tarefas, err := h.kpiService.GetTarefasByKPI(uint(id))
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError,
+			"Erro ao buscar tarefas: "+err.Error())
+		return
+	}
+	response.Tarefas = tarefas
+
 	respondWithJSON(w, http.StatusOK, response)
 }
 
 // GerarEstrutura handler do endpoint homônimo (contracts/kpi-api.md §4;
 // research R15/R16): valida a entrada (400 PT-BR), despacha o
 // enfileiramento manual para o serviço e mapeia os erros tipados —
-// 404 inexistente, 400 sequência de metas, 409 claim/cooldown.
+// 404 inexistente, 400 sequência de metas, 409 claim/cooldown/resetMetas
+// com tarefas (FR-012; contracts de tarefas §5).
 func (h *KPIHandler) GerarEstrutura(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, err := strconv.ParseUint(vars["id"], 10, 32)
@@ -156,11 +170,45 @@ func (h *KPIHandler) GerarEstrutura(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, service.ErrMetasPendentes):
 			respondWithError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, service.ErrKPIEmProcessamento),
-			errors.Is(err, service.ErrCooldownAtivo):
+			errors.Is(err, service.ErrCooldownAtivo),
+			errors.Is(err, service.ErrResetBloqueadoPorTarefas):
 			respondWithError(w, http.StatusConflict, err.Error())
 		default:
 			respondWithError(w, http.StatusInternalServerError,
 				"Erro ao registrar trabalho de geração: "+err.Error())
+		}
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, ack)
+}
+
+// GerarTarefas handler do endpoint homônimo (FR-001; contracts/
+// kpi-tasks-api.md §3; research R6): SEM corpo de requisição — apenas o id
+// da rota. Mapeia os erros tipados do serviço no switch de `errors.Is`
+// (precedente do GerarEstrutura): 404 inexistente, 409 sem metas / trava /
+// em andamento / cooldown, 500 falha inesperada — mensagens PT-BR.
+func (h *KPIHandler) GerarTarefas(w http.ResponseWriter, r *http.Request) {
+	vars := mux.Vars(r)
+	id, err := strconv.ParseUint(vars["id"], 10, 32)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "ID inválido")
+		return
+	}
+
+	ack, err := h.kpiService.GerarTarefas(uint(id))
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrKPINaoEncontrado):
+			respondWithError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, service.ErrSemMetasParaTarefas),
+			errors.Is(err, service.ErrTarefasJaGeradas),
+			errors.Is(err, service.ErrKPIEmProcessamento),
+			errors.Is(err, service.ErrCooldownAtivo):
+			respondWithError(w, http.StatusConflict, err.Error())
+		default:
+			respondWithError(w, http.StatusInternalServerError,
+				"Erro ao registrar geração de tarefas: "+err.Error())
 		}
 		return
 	}

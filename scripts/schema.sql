@@ -1,10 +1,11 @@
 -- ============================================================================
 -- Schema do banco de dados restmetas (MySQL 8.x)
--- Feature 005-simplify-db-schema — alinhado a data-model.md e contracts/kpi-api.md
+-- Features 005-simplify-db-schema e 006-kpi-tasks-ollama — alinhado a
+-- data-model.md, contracts/kpi-api.md e contracts/kpi-tasks-api.md
 -- Uso: mysql -u restkpi -p < scripts/schema.sql
 --
 -- Idempotência (Constituição II / research R1): as tabelas transacionais
--- (kpi, meta, requisito_kpi, trabalho_geracao) são recriadas do zero a cada
+-- (tarefa, kpi, meta, requisito_kpi, trabalho_geracao) são recriadas do zero a cada
 -- execução (DROP IF EXISTS na ordem das chaves + CREATE IF NOT EXISTS) e os
 -- catálogos removidos pela feature 005 (tipo_requisito, categoria_nao_funcional)
 -- são dropados se ainda existirem em bases antigas. O catálogo indicador é
@@ -21,6 +22,9 @@ USE restmetas;
 -- ----------------------------------------------------------------------------
 -- Recriação das tabelas transacionais (ordem inversa das FKs)
 -- ----------------------------------------------------------------------------
+-- Feature 006: `tarefa` é dropada PRIMEIRA (na ordem das FKs — ela referencia
+-- `kpi`, que só pode cair depois).
+DROP TABLE IF EXISTS tarefa;
 DROP TABLE IF EXISTS requisito_kpi;
 DROP TABLE IF EXISTS meta;
 DROP TABLE IF EXISTS trabalho_geracao;
@@ -49,6 +53,7 @@ CREATE TABLE IF NOT EXISTS indicador (
 -- -tipo_meta/-periodicidade (snapshot no trabalho META — FR-007);
 -- -formula_calculo/-unidade_medida_kpi (removidos do projeto — FR-008);
 -- status alargado para VARCHAR(20) (maior valor: "Gerando Requisitos").
+-- Feature 006: +valor transitório GERANDO_TAREFAS (15 chars — cabe).
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS kpi (
     id                INT UNSIGNED   NOT NULL AUTO_INCREMENT,
@@ -158,6 +163,32 @@ CREATE TABLE IF NOT EXISTS requisito_kpi (
         ON DELETE RESTRICT,
     INDEX idx_requisito_kpi (kpi_id),
     UNIQUE KEY uq_requisito_kpi_codigo (kpi_id, codigo)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- tarefa: sugestões de tarefas geradas pelo Ollama a partir das metas
+-- Feature 006-suggest-tasks (data-model.md §Tabela `tarefa`; research R8).
+-- Lista plana por KPI (sem vínculo com `meta`); snapshot imutável — a coluna
+-- `data_criacao` nunca é atualizada e não há ciclo de vida.
+-- uq_tarefa_kpi_descricao: identidade lógica da tarefa = `descricao` dentro
+-- do KPI (FR-008). VARCHAR(500) em utf8mb4: 500*4 + 4 = 2004 bytes < 3072
+-- (limite da chave única InnoDB) — permite igualdade exata sem prefixo.
+-- fk_tarefa_kpi ON DELETE RESTRICT: exclusão do KPI bloqueada enquanto
+-- houver tarefas (FR-012) — sem endpoint de DELETE hoje.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tarefa (
+    id            INT UNSIGNED  NOT NULL AUTO_INCREMENT,
+    kpi_id        INT UNSIGNED  NOT NULL,
+    titulo        VARCHAR(255)  NOT NULL,
+    descricao     VARCHAR(500)  NOT NULL,
+    data_criacao  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    CONSTRAINT fk_tarefa_kpi
+        FOREIGN KEY (kpi_id) REFERENCES kpi (id)
+        ON UPDATE CASCADE
+        ON DELETE RESTRICT,
+    INDEX idx_tarefa_kpi (kpi_id),
+    UNIQUE KEY uq_tarefa_kpi_descricao (kpi_id, descricao)
 ) ENGINE=InnoDB;
 
 -- ============================================================================
