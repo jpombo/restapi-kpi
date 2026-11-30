@@ -15,6 +15,21 @@
       "key": "kpiId",
       "value": "1",
       "type": "string"
+    },
+    {
+      "key": "kpiIdTarefas",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "kpiIdEmAndamento",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "kpiIdCooldown",
+      "value": "1",
+      "type": "string"
     }
   ],
   "item": [
@@ -48,7 +63,7 @@
       ]
     },
     {
-      "name": "Criar KPI com Metas",
+      "name": "Criar KPI",
       "request": {
         "method": "POST",
         "header": [
@@ -59,7 +74,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"nome\": \"Taxa de Conversao de Leads\",\n  \"descricao\": \"Percentual de leads que se tornam clientes\",\n  \"indicador_id\": 1,\n  \"tipo_meta\": \"PERCENTUAL\",\n  \"periodicidade\": \"MENSAL\",\n  \"formula_calculo\": \"(leads_convertidos / leads_totais) * 100\",\n  \"unidade_medida_kpi\": \"%\",\n  \"metas\": [\n    {\n      \"ano\": 2026,\n      \"periodo_referencia\": \"2026-01\",\n      \"valor_meta_percentual\": 25.5,\n      \"tipo_meta_realizado\": \"MAIOR_MELHOR\",\n      \"observacao\": \"Meta inicial do ano\"\n    },\n    {\n      \"ano\": 2026,\n      \"periodo_referencia\": \"2026-02\",\n      \"valor_meta_percentual\": 27.0,\n      \"valor_meta_min\": 24.0,\n      \"valor_meta_max\": 30.0,\n      \"tipo_meta_realizado\": \"MAIOR_MELHOR\",\n      \"observacao\": \"Meta com faixa minima e maxima\"\n    }\n  ]\n}",
+          "raw": "{\n  \"nome\": \"Taxa de Conversao de Leads\",\n  \"descricao\": \"Percentual de leads que se tornam clientes\",\n  \"indicador_id\": 1,\n  \"tipo_meta\": \"PERCENTUAL\",\n  \"periodicidade\": \"MENSAL\",\n  \"objetivo\": \"Monitorar a conversao de leads em clientes ao longo do mes, com meta minima de 25% e acompanhamento mensal\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -71,7 +86,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "kpis"]
         },
-        "description": "Cria um KPI com suas metas e dispara a geracao de requisitos via Ollama (assincrono).\n\nCampos obrigatorios: nome, indicador_id, tipo_meta, periodicidade.\n\nO POST salva o ID retornado em {{kpiId}} para uso nos proximos requests."
+        "description": "Cria um KPI (assincrono). A criacao NAO grava metas nem dispara a IA (FR-001): grava o KPI e enfileira os trabalhos META + REQUISITO na mesma transacao, notificando o agente (status nasce CRIADO).\n\nCampos obrigatorios: nome, indicador_id, tipo_meta, periodicidade, objetivo.\n\nResposta: exatamente 5 campos (created_at, id, nome, descricao, status) — sem success/kpi/metas (SC-007).\n\nErros: 400 (validacao/JSON, ex. \"campo 'objetivo' e obrigatorio\"), 404 (indicador_id inexistente, mensagem PT-BR), 500 (falha de transacao com mensagem amigavel 'O processo apresentou problemas ao inserir os dados: ...' — FR-003/SC-006).\n\nO POST salva o ID retornado em {{kpiId}} para uso nos proximos requests."
       },
       "event": [
         {
@@ -80,16 +95,67 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status 200', () => pm.response.to.have.status(200));",
-              "pm.test('KPI criado', () => {",
+              "pm.test('Resposta com exatamente os 5 campos (SC-007)', () => {",
               "    const json = pm.response.json();",
-              "    pm.expect(json.success).to.be.true;",
-              "    pm.expect(json.kpi).to.have.property('id');",
-              "    pm.environment.set('kpiId', String(json.kpi.id));",
-              "    console.log('kpiId salvo: ' + json.kpi.id);",
+              "    const chaves = Object.keys(json).sort();",
+              "    pm.expect(chaves).to.eql(['created_at', 'descricao', 'id', 'nome', 'status']);",
+              "    pm.environment.set('kpiId', String(json.id));",
+              "    console.log('kpiId salvo: ' + json.id);",
               "});",
-              "pm.test('Metas criadas', () => {",
+              "pm.test('status CRIADO na criacao (FR-001) e sem wrapper success/kpi/metas', () => {",
               "    const json = pm.response.json();",
-              "    pm.expect(json.metas.length).to.be.above(0);",
+              "    pm.expect(json.status).to.eql('CRIADO');",
+              "    pm.expect(json).to.not.have.property('success');",
+              "    pm.expect(json).to.not.have.property('kpi');",
+              "    pm.expect(json).to.not.have.property('metas');",
+              "});",
+              "pm.test('created_at em dd/mm/yyyy HH:mm (Constituição VI)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.created_at).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Criar KPI sem objetivo (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"nome\": \"Taxa de Conversao de Leads\",\n  \"indicador_id\": 1,\n  \"tipo_meta\": \"PERCENTUAL\",\n  \"periodicidade\": \"MENSAL\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis"]
+        },
+        "description": "Cenario de validacao: `objetivo` e obrigatorio (FR-001/FR-002; contracts/kpi-api.md §3) — 400 com mensagem PT-BR e envelope de erro inalterado."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400 sem objetivo (FR-002)', () => pm.response.to.have.status(400));",
+              "pm.test('Envelope de erro com mensagem PT-BR', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.match(/campo 'objetivo' é obrigatório/);",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
               "});"
             ]
           }
@@ -121,6 +187,37 @@
               "    pm.expect(json).to.have.property('data');",
               "    pm.expect(json).to.have.property('count');",
               "});"
+,
+              "pm.test('itens expõem status por etapa (inclui GERANDO_TAREFAS); Falha * garante erro_processamento (FR-010/FR-018)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.count > 0) {",
+              "        json.data.forEach((k) => {",
+              "            pm.expect(k).to.have.property('status');",
+              "            pm.expect(['CRIADO', 'Gerando Metas', 'Falha Metas', 'Gerando Requisitos', 'Falha Requisitos', 'GERANDO_TAREFAS', 'PROCESSADO']).to.include(k.status);",
+              "            if (k.status.startsWith('Falha ')) {",
+              "                pm.expect(k).to.have.property('erro_processamento');",
+              "            } else if (k.status === 'CRIADO') {",
+              "                pm.expect(k).to.not.have.property('erro_processamento');",
+              "            }",
+              "            // PROCESSADO/GERANDO_TAREFAS/Gerando *: ultimo_erro pode sobrar da",
+              "            // ultima falha (inclusive da etapa TAREFA — FR-010, feature 006)",
+              "        });",
+              "    }",
+              "})",
+              "pm.test('lista inalterada pela feature 006: nenhum item expõe tarefas (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    (json.data || []).forEach((k) => pm.expect(k).to.not.have.property('tarefas'));",
+              "})"
+,
+              "pm.test('itens expõem objetivo (FR-018, cenário 4 da US3)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.count > 0) {",
+              "        json.data.forEach((k) => {",
+              "            pm.expect(k).to.have.property('objetivo');",
+              "            pm.expect(typeof k.objetivo).to.eql('string');",
+              "        });",
+              "    }",
+              "})"
             ]
           }
         }
@@ -136,7 +233,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "kpis", "{{kpiId}}"]
         },
-        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}."
+        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}. Asserts: metas SEM a chave 'ano' (FR-008), 'tipo_meta_realizado' restrito ao dominio META_PERCENTUAL|META_NUMERICA|META_LOGICA (FR-009), 'categoria' dos requisitos nao funcionais na grafia do catalogo antigo (FR-011) e o campo aditivo 'tarefas' — presente com os 4 campos (id, titulo, descricao, data_criacao em dd/mm/yyyy HH:mm) quando o KPI gerou tarefas, omitido quando nunca gerou (FR-011; contracts/kpi-tasks-api.md §4)."
       },
       "event": [
         {
@@ -149,7 +246,69 @@
               "    const json = pm.response.json();",
               "    pm.expect(json.success).to.be.true;",
               "    pm.expect(json.kpi).to.have.property('id');",
+              "    pm.expect(json.kpi).to.have.property('objetivo');",
+              "    pm.expect(typeof json.kpi.objetivo).to.eql('string');",
               "    pm.expect(json).to.have.property('metas');",
+              "});"
+,
+              "pm.test('kpi.status por etapa (inclui GERANDO_TAREFAS); Falha * garante erro_processamento (FR-015/FR-018/FR-010)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.kpi).to.have.property('status');",
+              "    pm.expect(['CRIADO', 'Gerando Metas', 'Falha Metas', 'Gerando Requisitos', 'Falha Requisitos', 'GERANDO_TAREFAS', 'PROCESSADO']).to.include(json.kpi.status);",
+              "    if (json.kpi.status.startsWith('Falha ')) {",
+              "        pm.expect(json.kpi).to.have.property('erro_processamento');",
+              "    } else if (json.kpi.status === 'CRIADO') {",
+              "        pm.expect(json.kpi).to.not.have.property('erro_processamento');",
+              "    }",
+              "    // PROCESSADO/GERANDO_TAREFAS: erro_processamento presente quando a ultima",
+              "    // falha foi da etapa TAREFA (status volta a PROCESSADO — FR-010, feature 006)",
+              "})",
+              "pm.test('created_at em dd/mm/yyyy HH:mm (Constituição VI)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.kpi.created_at).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});",
+              "pm.test('requisitos_gerados por ID conforme status (SC-009)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.kpi.status === 'PROCESSADO') {",
+              "        pm.expect(json).to.have.property('requisitos_gerados');",
+              "        pm.expect(json.requisitos_gerados.requisitos_tecnicos.length).to.be.above(0);",
+              "        pm.expect(json.requisitos_gerados).to.not.have.property('kpi_analisado');",
+              "    } else if (json.kpi.status === 'CRIADO') {",
+              "        pm.expect(json).to.not.have.property('requisitos_gerados');",
+              "    }",
+              "    // Falha *: sem assercao — conjunto vigente depende do historico",
+              "});",
+              "pm.test('metas sem a chave ano (FR-008)', () => {",
+              "    const json = pm.response.json();",
+              "    (json.metas || []).forEach(m => pm.expect(m).to.not.have.property('ano'));",
+              "});",
+              "pm.test('tipo_meta_realizado no dominio (FR-009)', () => {",
+              "    const json = pm.response.json();",
+              "    const dominio = ['META_PERCENTUAL', 'META_NUMERICA', 'META_LOGICA'];",
+              "    (json.metas || []).forEach(m => pm.expect(dominio).to.include(m.tipo_meta_realizado));",
+              "});",
+              "pm.test('categoria na grafia do catalogo (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    const categorias = ['Seguranca', 'Desempenho', 'Confiabilidade', 'Usabilidade', 'Portabilidade', 'Manutenibilidade', 'Compatibilidade'];",
+              "    const nfs = (json.requisitos_gerados && json.requisitos_gerados.requisitos_nao_funcionais) || [];",
+              "    nfs.forEach(r => pm.expect(categorias).to.include(r.categoria));",
+              "});",
+              "pm.test('campo tarefas: shape do contrato ou omitido quando nunca gerou (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.tarefas === undefined) {",
+              "        // KPI nunca gerou tarefas — campo omitido por omitempty",
+              "        return;",
+              "    }",
+              "    pm.expect(Array.isArray(json.tarefas)).to.be.true;",
+              "    pm.expect(json.tarefas.length).to.be.above(0);",
+              "    json.tarefas.forEach((t) => {",
+              "        pm.expect(Object.keys(t).sort()).to.eql(['data_criacao', 'descricao', 'id', 'titulo']);",
+              "        pm.expect(t.data_criacao).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "        pm.expect(typeof t.titulo).to.eql('string');",
+              "        pm.expect(t.titulo.length).to.be.at.most(255);",
+              "        pm.expect(typeof t.descricao).to.eql('string');",
+              "        pm.expect(t.descricao.length).to.be.at.most(500);",
+              "    });",
               "});"
             ]
           }
@@ -157,16 +316,735 @@
       ]
     },
     {
-      "name": "Gerar Requisitos para KPI existente",
+      "name": "Gerar Estrutura",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"meta\",\n  \"resetMetas\": true,\n  \"objetivo\": \"Monitorar a conversao de leads em clientes com meta minima de 25% ao mes\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Enfileira MANUALMENTE a etapa META com reset (FR-015/FR-019; contracts/kpi-api.md §4). Resposta = acknowledgement assincrono de 6 campos (SC-011); o agente executa a etapa em segundo plano. 409 possivel se o agente estiver processando o mesmo KPI (claim, FR-017) ou a etapa estiver em cooldown (FR-013)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 ack exato (SC-011) ou 409 tipado', () => {",
+              "    if (pm.response.code === 409) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.error).to.match(/Já há um processamento em andamento para este KPI|Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}/);",
+              "        return;",
+              "    }",
+              "    pm.expect(pm.response.code).to.equal(200);",
+              "    const json = pm.response.json();",
+              "    const chaves = Object.keys(json).sort();",
+              "    pm.expect(chaves).to.eql(['kpi_id', 'message', 'status', 'success', 'tipo', 'trabalho_id']);",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json.message).to.eql('Trabalho de geração registrado com sucesso');",
+              "    pm.expect(json.tipo).to.eql('meta');",
+              "    pm.expect(json.status).to.eql('PENDENTE');",
+              "    pm.expect(json.kpi_id).to.eql(Number(pm.environment.get('kpiId')));",
+              "    pm.expect(json.trabalho_id).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — id não numérico (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/abc/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "abc", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": 1,\n  \"tipo\": \"meta\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: id da rota nao numerico → 400 \"ID inválido\" (contracts/kpi-api.md §4)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"ID inválido\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — id ausente (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"tipo\": \"meta\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: corpo sem \"id\" → 400 \"campo 'id' é obrigatório\" (§4 validação 6)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"campo 'id' é obrigatório\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — id divergente (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": 999999,\n  \"tipo\": \"meta\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: id do corpo ≠ id da rota → 400 \"id do corpo difere do id da rota\" (§4 validação 6; corpo divergente)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"id do corpo difere do id da rota\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — tipo inválido (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"banana\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: tipo fora de {'meta','requisito'} → 400 com mensagem PT-BR (§4)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"campo 'tipo' inválido: use 'meta' ou 'requisito'\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — tecnico fora do escopo (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"meta\",\n  \"tecnico\": 4\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: campos de requisito com tipo=meta → 400 (§4 validação 1)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"campo 'tecnico' não se aplica a tipo=meta\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — resetMetas fora do escopo (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"requisito\",\n  \"resetMetas\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: campos de meta com tipo=requisito → 400 (§4 validação 2)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"campo 'resetMetas' não se aplica a tipo=requisito\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — resetMetas sem objetivo (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"meta\",\n  \"resetMetas\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: resetMetas=true exige objetivo (FR-019; §4 validação 3)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"informe o objetivo: obrigatório quando resetMetas=true\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — resetRequisitos sem quantidades (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"requisito\",\n  \"resetRequisitos\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao: resetRequisitos=true exige tecnico ou naotecnico (§4 validação 4)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"informe ao menos uma quantidade: tecnico ou naotecnico obrigatórios quando resetRequisitos=true\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — metas pendentes (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": {{kpiId}},\n  \"tipo\": \"requisito\",\n  \"resetRequisitos\": true,\n  \"tecnico\": 4,\n  \"naotecnico\": 2\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Cenario de validacao (FR-009; §4 validação 5): tipo=requisito exige a ultima etapa META CONCLUIDO. Tolerante: se o agente concluir as metas durante a execucao da colecao, aceita 200 (ack) ou 409 (claim/cooldown). Os 7 campos possiveis do contrato (id, tipo, resetMetas, resetRequisitos, objetivo, tecnico, naotecnico) aparecem distribuidos entre os requests desta colecao — nenhum payload mistura campos de escopos diferentes (rejeitados por validacao; ver docs/endpoints.md §5)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Metas em aberto bloqueiam (FR-009) — ou avanco tolerado', () => {",
+              "    if (pm.response.code === 400) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.error).to.eql('as metas do KPI ainda não foram geradas com sucesso');",
+              "    } else if (pm.response.code === 409) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.error).to.match(/Já há um processamento em andamento para este KPI|Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}/);",
+              "    } else {",
+              "        pm.expect(pm.response.code).to.equal(200);",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.tipo).to.eql('requisito');",
+              "        pm.expect(json.status).to.eql('PENDENTE');",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Estrutura — KPI inexistente (404)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/999999/generate-structure",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "999999", "generate-structure"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": 999999,\n  \"tipo\": \"meta\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "KPI inexistente → 404 \"KPI não encontrado: 999999\" (research R15; o endpoint legado respondia 304 sem corpo)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 404 (KPI inexistente)', () => pm.response.to.have.status(404));",
+              "pm.test('Mensagem PT-BR no envelope', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.match(/^KPI não encontrado: 999999$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas",
       "request": {
         "method": "POST",
         "header": [],
         "url": {
-          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-requirements",
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-tasks",
           "host": ["{{baseUrl}}"],
-          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-requirements"]
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-tasks"]
         },
-        "description": "Forca a geracao de requisitos (tecnicos e nao funcionais) via Ollama para um KPI ja existente.\n\nAtencao: requer que o Ollama esteja rodando (OLLAMA_URL no .env) e que o KPI tenha um indicador valido."
+        "description": "Gerar Tarefas (feature 006; contracts/kpi-tasks-api.md §3): SEM corpo de requisicao — apenas o id na rota (Content-Type nao exigido); o Ollama NUNCA e chamado nesta requisicao (FR-004). Aceite em transacao unica: kpi.status = GERANDO_TAREFAS + trabalho tipo=TAREFA (origem=MANUAL), ack de 5 campos. Cenario feliz: KPI PROCESSADO com metas e SEM tarefas ainda — apos a etapa concluir, a rechamada vira 409 de trava (aceito neste assert como 409 tipado)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 ack exato de 5 campos ou 409 tipado (estado da colecao)', () => {",
+              "    if (pm.response.code !== 200) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(pm.response.code).to.equal(409);",
+              "        pm.expect(json.success).to.be.false;",
+              "        pm.expect(json.error).to.match(/Tarefas já geradas para este KPI|Já há um processamento em andamento para este KPI|Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}|KPI possui problemas: nenhuma meta registrada para geração de tarefas/);",
+              "        pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "        return;",
+              "    }",
+              "    const json = pm.response.json();",
+              "    pm.expect(Object.keys(json).sort()).to.eql(['kpi_id', 'message', 'status', 'success', 'trabalho_id']);",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json.message).to.eql('Geração de tarefas registrada com sucesso');",
+              "    pm.expect(json.status).to.eql('GERANDO_TAREFAS');",
+              "    pm.expect(json.kpi_id).to.eql(Number(pm.environment.get('kpiId')));",
+              "    pm.expect(json.trabalho_id).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — id não numérico (400)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/abc/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "abc", "generate-tasks"]
+        },
+        "description": "Cenario de validacao: id da rota nao numerico → 400 \"ID inválido\" (contracts/kpi-tasks-api.md §3). Sem corpo."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400 (ID inválido)', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"ID inválido\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — KPI inexistente (404)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/999999/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "999999", "generate-tasks"]
+        },
+        "description": "KPI inexistente → 404 \"KPI não encontrado: 999999\" — 1a pre-condicao da ordem do research R6 (sem nenhuma escrita)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 404 (KPI inexistente)', () => pm.response.to.have.status(404));",
+              "pm.test('Mensagem PT-BR no envelope', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.match(/^KPI não encontrado: 999999$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — sem metas (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: o proprio request \"Criar KPI\" desta colecao grava em {{kpiId}} um KPI novo — no momento desta execucao ele ainda nao tem metas (a etapa META leva minutos). Esperado 409 \"KPI possui problemas: nenhuma meta registrada para geração de tarefas\" — 2a pre-condicao da ordem R6; Ollama NUNCA acionado (SC-004)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 sem metas — Ollama nunca acionado (SC-004)', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql('KPI possui problemas: nenhuma meta registrada para geração de tarefas');",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — tarefas já geradas (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdTarefas}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdTarefas}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdTarefas}} o id de um KPI com tarefas ja persistidas (apos a etapa TAREFA concluir). Esperado 409 \"Tarefas já geradas para este KPI\" — trava unica derivada da persistencia (EXISTS em tarefa; SC-004), 3a pre-condicao da ordem R6."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 de trava — tarefas ja geradas', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql('Tarefas já geradas para este KPI');",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — processamento em andamento (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdEmAndamento}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdEmAndamento}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdEmAndamento}} o id de um KPI com janela aberta — status GERANDO_TAREFAS (chame Gerar Tarefas para esse KPI logo antes de rodar a colecao) ou claim ativo de outra geracao. Esperado 409 \"Já há um processamento em andamento para este KPI\" (4a pre-condicao da ordem R6)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 em andamento — GERANDO_TAREFAS/claim', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql('Já há um processamento em andamento para este KPI');",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — cooldown da etapa (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdCooldown}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdCooldown}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdCooldown}} o id de um KPI com etapa TAREFA em FALHA aguardando retentativa (gerou tarefas com OLLAMA_URL invalido). Esperado 409 \"Novo processamento disponível após dd/mm/aaaa HH:mm\" (5a pre-condicao da ordem R6). Nota: cooldown de META/REQUISITO NAO bloqueia este endpoint."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 de cooldown da etapa TAREFA', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.match(/^Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Buscar KPI com tarefas por ID (campo presente)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdTarefas}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdTarefas}}"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdTarefas}} o id de um KPI com tarefas ja geradas. Valida o campo aditivo 'tarefas' PRESENTE (FR-011; contracts/kpi-tasks-api.md §4): array com a lista completa (sem paginação), cada item com exatamente id, titulo, descricao e data_criacao em dd/mm/yyyy HH:mm. O request \"Buscar KPI por ID\" valida o caso oposto (omitido — KPI nunca gerou)."
       },
       "event": [
         {
@@ -175,11 +1053,24 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status 200', () => pm.response.to.have.status(200));",
-              "pm.test('Requisitos retornados', () => {",
+              "pm.test('campo tarefas presente com shape do contrato (FR-011)', () => {",
               "    const json = pm.response.json();",
-              "    pm.expect(json.success).to.be.true;",
-              "    pm.expect(json).to.have.property('requisitos');",
-              "    pm.expect(json).to.have.property('kpi_id');",
+              "    pm.expect(json).to.have.property('tarefas');",
+              "    pm.expect(Array.isArray(json.tarefas)).to.be.true;",
+              "    pm.expect(json.tarefas.length).to.be.above(0);",
+              "    json.tarefas.forEach((t) => {",
+              "        pm.expect(Object.keys(t).sort()).to.eql(['data_criacao', 'descricao', 'id', 'titulo']);",
+              "        pm.expect(t.data_criacao).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "        pm.expect(typeof t.titulo).to.eql('string');",
+              "        pm.expect(t.titulo.length).to.be.at.most(255);",
+              "        pm.expect(typeof t.descricao).to.eql('string');",
+              "        pm.expect(t.descricao.length).to.be.at.most(500);",
+              "    });",
+              "});",
+              "pm.test('ordem de persistencia: id crescente (sem garantia alem da insercao)', () => {",
+              "    const json = pm.response.json();",
+              "    const ids = json.tarefas.map((t) => t.id);",
+              "    pm.expect(ids).to.eql([...ids].sort((a, b) => a - b));",
               "});"
             ]
           }

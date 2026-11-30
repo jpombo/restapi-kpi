@@ -1,1 +1,20 @@
 .env
+
+# Backlog local (não versionado)
+.backlog
+
+# Estado local do opencode
+.opencode/
+
+# Go
+*.exe
+*.test
+*.out
+vendor/
+/main
+
+# Segredos/ambiente (Constituição II — nunca versionar)
+.env
+
+# OS
+.DS_Store

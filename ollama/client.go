@@ -2,6 +2,7 @@ package ollama
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -59,12 +60,16 @@ func NewClientWithTimeout(baseURL, modelName string, timeoutSeconds int) *Client
 	}
 }
 
-func (c *Client) GenerateRequirements(kpiJSON string) (string, error) {
+// gerar envia o prompt ao Ollama via POST /api/generate usando o builder
+// compartilhado (Temperature 0.3, Stream false) e respeita o context do
+// chamador: cancelar/encerrar o contexto aborta a request em voo
+// prontamente (research R6/R7 — graceful shutdown da US3).
+func (c *Client) gerar(ctx context.Context, prompt string) (string, error) {
 	url := fmt.Sprintf("%s/api/generate", c.BaseURL)
 
 	reqBody := GenerateRequest{
 		Model:       c.ModelName,
-		Prompt:      kpiJSON,
+		Prompt:      prompt,
 		Stream:      false,
 		Temperature: 0.3,
 	}
@@ -76,7 +81,13 @@ func (c *Client) GenerateRequirements(kpiJSON string) (string, error) {
 
 	fmt.Printf("Enviando requisição para Ollama (timeout: %v)...\n", c.HTTPClient.Timeout)
 
-	resp, err := c.HTTPClient.Post(url, "application/json", bytes.NewBuffer(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(jsonBody))
+	if err != nil {
+		return "", fmt.Errorf("erro ao montar request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}
@@ -93,6 +104,28 @@ func (c *Client) GenerateRequirements(kpiJSON string) (string, error) {
 	}
 
 	return ollamaResp.Response, nil
+}
+
+// GenerateRequirements chama o Ollama respeitando o context do chamador
+// (research R6).
+func (c *Client) GenerateRequirements(ctx context.Context, kpiJSON string) (string, error) {
+	return c.gerar(ctx, kpiJSON)
+}
+
+// GenerateGoals gera as metas de um KPI a partir do prompt montado pelo
+// serviço (FR-006; research R7) — mesmo contrato de context/timeout da
+// geração de requisitos (OLLAMA_TIMEOUT via NewClientWithTimeout).
+func (c *Client) GenerateGoals(ctx context.Context, prompt string) (string, error) {
+	return c.gerar(ctx, prompt)
+}
+
+// GenerateTasks gera as sugestões de tarefas a partir do prompt de metas
+// montado pelo serviço (FR-005; research R1) — reusa o builder/transporte
+// compartilhado (Temperature 0.3, Stream false, timeout OLLAMA_TIMEOUT) e
+// devolve o texto CRU: o parse estrito do JSON `{"tarefas":[...]}` é
+// responsabilidade do serviço (contracts §6).
+func (c *Client) GenerateTasks(ctx context.Context, prompt string) (string, error) {
+	return c.gerar(ctx, prompt)
 }
 
 // Versão com streaming (recomendado para respostas longas)
@@ -116,6 +149,11 @@ func (c *Client) GenerateRequirementsStream(kpiJSON string) (string, error) {
 		return "", fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("Ollama retornou status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var fullResponse string
 	decoder := json.NewDecoder(resp.Body)
@@ -162,9 +200,16 @@ func (c *Client) GenerateRequirementsWithProgress(kpiJSON string) (string, error
 	resp, err := c.HTTPClient.Post(url, "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
 		log.Printf("[Ollama] Erro após %v: %v", time.Since(startTime), err)
-		return "", err
+		// BL-0015: prefixo reconhecível igual às demais variantes.
+		return "", fmt.Errorf("erro ao chamar Ollama: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		log.Printf("[Ollama] Falha com status %d após %v", resp.StatusCode, time.Since(startTime))
+		return "", fmt.Errorf("Ollama retornou status %d: %s", resp.StatusCode, string(body))
+	}
 
 	log.Printf("[Ollama] Conectado, processando resposta...")
 
