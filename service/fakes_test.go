@@ -28,6 +28,10 @@ type fakeGenerator struct {
 	goalsErr      error
 	goalsN        atomic.Int32
 	reqsN         atomic.Int32
+
+	// lastReqPrompt captura o prompt da última chamada de requisitos
+	// (asserções de conteúdo do prompt — RN-24).
+	lastReqPrompt string
 }
 
 func newFakeGenerator(response string, err error) *fakeGenerator {
@@ -46,6 +50,7 @@ func newBlockingFakeGenerator() *fakeGenerator {
 
 func (f *fakeGenerator) GenerateRequirements(ctx context.Context, kpiJSON string) (string, error) {
 	f.reqsN.Add(1)
+	f.lastReqPrompt = kpiJSON
 	f.once.Do(func() { close(f.called) })
 	if f.release != nil {
 		select {

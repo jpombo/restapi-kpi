@@ -225,8 +225,8 @@ func TestLoadConfig_ValorNaoNumericoUsaDefaultComAviso(t *testing.T) {
 	if cfg.DBPort != 300 {
 		t.Errorf("DB_PORT inválido deveria cair no default 300, obteve %d", cfg.DBPort)
 	}
-	if cfg.OllamaTimeout != 600 {
-		t.Errorf("OLLAMA_TIMEOUT inválido deveria cair no default 600, obteve %d", cfg.OllamaTimeout)
+	if cfg.OllamaTimeout != 1200 {
+		t.Errorf("OLLAMA_TIMEOUT inválido deveria cair no default 1200, obteve %d", cfg.OllamaTimeout)
 	}
 	if !strings.Contains(logs.String(), "DB_PORT") || !strings.Contains(logs.String(), "não é um número") {
 		t.Errorf("esperava aviso de DB_PORT inválido no log, obteve %q", logs.String())

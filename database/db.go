@@ -99,9 +99,10 @@ func (db *DB) GetKPIByID(kpiID uint) (*models.KPI, []models.Meta, error) {
 		return nil, nil, err
 	}
 
-	// Buscar metas
+	// Buscar metas (sem `ano` — FR-006: periodo_referencia é a única
+	// referência temporal)
 	metasQuery := `
-        SELECT id, kpi_id, ano, periodo_referencia, valor_meta_numerica,
+        SELECT id, kpi_id, periodo_referencia, valor_meta_numerica,
                valor_meta_percentual, valor_meta_min, valor_meta_max,
                tipo_meta_realizado, observacao
         FROM meta
@@ -118,7 +119,7 @@ func (db *DB) GetKPIByID(kpiID uint) (*models.KPI, []models.Meta, error) {
 	for rows.Next() {
 		var meta models.Meta
 		err := rows.Scan(
-			&meta.ID, &meta.KPIID, &meta.Ano, &meta.PeriodoReferencia,
+			&meta.ID, &meta.KPIID, &meta.PeriodoReferencia,
 			&meta.ValorMetaNumerica, &meta.ValorMetaPercentual,
 			&meta.ValorMetaMin, &meta.ValorMetaMax,
 			&meta.TipoMetaRealizado, &meta.Observacao,
@@ -188,24 +189,10 @@ func (db *DB) GetKPIWithIndicador(kpiID uint) (*models.KPI, error) {
 	return &kpi, nil
 }
 
-// GetCategoriaNaoFuncionalID busca o ID da categoria pelo nome
-func (db *DB) GetCategoriaNaoFuncionalID(nome string) (*uint, error) {
-	query := `SELECT id FROM categoria_nao_funcional WHERE nome = ?`
-	var id uint
-	err := db.Conn.QueryRow(query, nome).Scan(&id)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &id, nil
-}
-
-// RequisitoComCategoria é a linha de requisito_kpi com o nome da categoria
-// não funcional resolvido (LEFT JOIN; NULL para requisitos técnicos) — T046.
+// RequisitoComCategoria é a linha de requisito_kpi com tipo e categoria
+// como valores de domínio textuais (FR-003/FR-011; sem JOIN de catálogo).
 type RequisitoComCategoria struct {
-	TipoRequisitoID      uint
+	TipoRequisito        string
 	Codigo               string
 	Titulo               string
 	Descricao            string
@@ -216,12 +203,13 @@ type RequisitoComCategoria struct {
 
 // ListarRequisitosPorKPI retorna o conjunto vigente de requisitos de um KPI
 // em ordem de inserção (SC-009); vazio quando o KPI nunca foi processado.
+// A leitura é direta das colunas de domínio — sem LEFT JOIN de catálogo
+// (FR-001/FR-003; research R7).
 func (db *DB) ListarRequisitosPorKPI(kpiID uint) ([]RequisitoComCategoria, error) {
 	query := `
-        SELECT r.tipo_requisito_id, r.codigo, r.titulo, r.descricao,
-               c.nome, r.prioridade, r.complexidade_estimada
+        SELECT r.tipo_requisito, r.codigo, r.titulo, r.descricao,
+               r.categoria, r.prioridade, r.complexidade_estimada
         FROM requisito_kpi r
-        LEFT JOIN categoria_nao_funcional c ON c.id = r.categoria_nao_funcional_id
         WHERE r.kpi_id = ?
         ORDER BY r.id
     `
@@ -236,7 +224,7 @@ func (db *DB) ListarRequisitosPorKPI(kpiID uint) ([]RequisitoComCategoria, error
 	for rows.Next() {
 		var linha RequisitoComCategoria
 		if err := rows.Scan(
-			&linha.TipoRequisitoID, &linha.Codigo, &linha.Titulo, &linha.Descricao,
+			&linha.TipoRequisito, &linha.Codigo, &linha.Titulo, &linha.Descricao,
 			&linha.Categoria, &linha.Prioridade, &linha.ComplexidadeEstimada,
 		); err != nil {
 			return nil, err
@@ -254,49 +242,48 @@ func (db *DB) ListarRequisitosPorKPI(kpiID uint) ([]RequisitoComCategoria, error
 }
 
 // SaveRequisito salva um requisito no banco com anti-duplicidade (INSERT
-// IGNORE + índice único uq_requisito_kpi_codigo — research R6/FR-021).
+// IGNORE + índice único uq_requisito_kpi_codigo — research R6/FR-021),
+// gravando os domínios textuais de tipo e categoria (FR-003/FR-011).
+// Sem `status`/`criado_por` (FR-010 — removidos na US3).
 func (db *DB) SaveRequisito(req *models.RequisitoKPI) error {
 	query := `
         INSERT IGNORE INTO requisito_kpi 
-        (kpi_id, tipo_requisito_id, codigo, titulo, descricao, 
-         categoria_nao_funcional_id, prioridade, complexidade_estimada, 
-         status, criado_por)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (kpi_id, tipo_requisito, codigo, titulo, descricao, 
+         categoria, prioridade, complexidade_estimada)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `
 
 	_, err := db.Conn.Exec(
 		query,
 		req.KPIID,
-		req.TipoRequisitoID,
+		req.TipoRequisito,
 		req.Codigo,
 		req.Titulo,
 		req.Descricao,
-		req.CategoriaNaoFuncionalID,
+		req.Categoria,
 		req.Prioridade,
 		req.ComplexidadeEstimada,
-		req.Status,
-		req.CriadoPor,
 	)
 
 	return err
 }
 
 // SaveMeta salva uma meta no banco com anti-duplicidade (INSERT IGNORE +
-// índice único uq_meta_kpi_periodo — research R6/FR-021): duplicata é
+// índice único uq_meta_kpi_periodo — research R6/FR-007): duplicata é
 // ignorada sem erro (0 linhas afetadas); periodo_referencia NULL é dedupado
 // pela aplicação (service/dedup.go), pois o MySQL não colide NULL em índice.
+// Sem coluna `ano` (FR-006).
 func (db *DB) SaveMeta(meta *models.Meta) error {
 	query := `
         INSERT IGNORE INTO meta 
-        (kpi_id, ano, periodo_referencia, valor_meta_numerica, valor_meta_percentual,
+        (kpi_id, periodo_referencia, valor_meta_numerica, valor_meta_percentual,
          valor_meta_min, valor_meta_max, tipo_meta_realizado, observacao)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `
 
 	_, err := db.Conn.Exec(
 		query,
 		meta.KPIID,
-		meta.Ano,
 		meta.PeriodoReferencia,
 		meta.ValorMetaNumerica,
 		meta.ValorMetaPercentual,
@@ -466,11 +453,11 @@ func (db *DB) FinalizarEtapaSucesso(trabalho *models.TrabalhoGeracao, statusKPI 
 }
 
 // ListarMetasPorKPITx devolve as metas existentes do KPI dentro da
-// transação recebida — base do dedup por (ano, periodo_referencia)
-// (FR-021; data-model §5.5).
+// transação recebida — base do dedup por periodo_referencia (FR-007;
+// data-model §5.5). Sem coluna `ano` (FR-006).
 func ListarMetasPorKPITx(tx *sql.Tx, kpiID uint) ([]models.Meta, error) {
 	rows, err := tx.Query(
-		`SELECT id, kpi_id, ano, periodo_referencia FROM meta WHERE kpi_id = ?`,
+		`SELECT id, kpi_id, periodo_referencia FROM meta WHERE kpi_id = ?`,
 		kpiID,
 	)
 	if err != nil {
@@ -481,7 +468,7 @@ func ListarMetasPorKPITx(tx *sql.Tx, kpiID uint) ([]models.Meta, error) {
 	var metas []models.Meta
 	for rows.Next() {
 		var m models.Meta
-		if err := rows.Scan(&m.ID, &m.KPIID, &m.Ano, &m.PeriodoReferencia); err != nil {
+		if err := rows.Scan(&m.ID, &m.KPIID, &m.PeriodoReferencia); err != nil {
 			return nil, err
 		}
 		metas = append(metas, m)
@@ -519,16 +506,16 @@ func ListarRequisitosPorKPITx(tx *sql.Tx, kpiID uint) ([]models.RequisitoKPI, er
 }
 
 // InserirMetaTx grava uma meta dentro da transação recebida (parâmetros
-// 100% parametrizados — Constituição II).
+// 100% parametrizados — Constituição II; sem coluna `ano` — FR-006).
 func InserirMetaTx(tx *sql.Tx, m *models.Meta) error {
 	_, err := tx.Exec(`
         INSERT INTO meta
-        (kpi_id, ano, periodo_referencia, valor_meta_numerica,
+        (kpi_id, periodo_referencia, valor_meta_numerica,
          valor_meta_percentual, valor_meta_min, valor_meta_max,
          tipo_meta_realizado, observacao)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `,
-		m.KPIID, m.Ano, m.PeriodoReferencia, m.ValorMetaNumerica,
+		m.KPIID, m.PeriodoReferencia, m.ValorMetaNumerica,
 		m.ValorMetaPercentual, m.ValorMetaMin, m.ValorMetaMax,
 		m.TipoMetaRealizado, m.Observacao,
 	)

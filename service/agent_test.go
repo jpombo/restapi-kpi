@@ -190,8 +190,8 @@ func trabalhoRequisitoPendente() models.TrabalhoGeracao {
 }
 
 // expectEtapaMetaSucesso enfileira o ciclo completo de sucesso da etapa META:
-// carga do KPI → início (Gerando Metas) → status pós-metas → DELETE das
-// metas fora do ano de criação (FR-022) + INSERT do conjunto + CONCLUIDO +
+// carga do KPI → início (Gerando Metas) → status pós-metas → listagem das
+// existentes + INSERT do conjunto (sem DELETE por ano — FR-006) + CONCLUIDO +
 // projeção Gerando Requisitos (REQUISITO PENDENTE).
 func expectEtapaMetaSucesso(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
@@ -200,12 +200,10 @@ func expectEtapaMetaSucesso(mock sqlmock.Sqlmock) {
 		WithArgs(uint(10), models.TrabalhoTipoRequisito).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(models.TrabalhoPendente))
 	mock.ExpectBegin()
-	// FR-022: sem reset, descarta legado fora do ano de criação antes do merge.
-	mock.ExpectExec("DELETE FROM meta WHERE kpi_id = \\? AND ano != \\?").
-		WithArgs(uint(10), models.AnoEmSP(time.Now())).
-		WillReturnResult(sqlmock.NewResult(0, 0))
+	// FR-006: sem `DELETE ... ano != ?` (coluna removida) — a fusão lista as
+	// existentes e insere apenas as distintas por periodo_referencia.
 	mock.ExpectQuery("FROM meta").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "kpi_id", "ano", "periodo_referencia"}))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "kpi_id", "periodo_referencia"}))
 	mock.ExpectExec("INSERT INTO meta").WillReturnResult(sqlmock.NewResult(100, 1))
 	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
 		WithArgs(models.TrabalhoConcluido, uint(1)).
@@ -225,8 +223,9 @@ func expectEtapaRequisitoSucesso(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT id, kpi_id, codigo FROM requisito_kpi`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "kpi_id", "codigo"}))
-	mock.ExpectQuery("SELECT id FROM categoria_nao_funcional").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	// T008 (FR-003): sem lookup em categoria_nao_funcional — a etapa
+	// REQUISITO grava domínios textuais diretos (sqlmock acusaria qualquer
+	// SELECT ao catálogo como chamada inesperada).
 	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("INSERT INTO requisito_kpi").WillReturnResult(sqlmock.NewResult(2, 1))
 	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).

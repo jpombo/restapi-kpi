@@ -1,14 +1,15 @@
 -- ============================================================================
 -- Schema do banco de dados restmetas (MySQL 8.x)
--- Feature 004-kpi-metas-ollama — alinhado a data-model.md e contracts/kpi-api.md
+-- Feature 005-simplify-db-schema — alinhado a data-model.md e contracts/kpi-api.md
 -- Uso: mysql -u restkpi -p < scripts/schema.sql
 --
--- Idempotência (Constituição II / research R12): as tabelas transacionais
+-- Idempotência (Constituição II / research R1): as tabelas transacionais
 -- (kpi, meta, requisito_kpi, trabalho_geracao) são recriadas do zero a cada
--- execução (DROP IF EXISTS na ordem das chaves + CREATE IF NOT EXISTS); os
--- catálogos (indicador, tipo_requisito, categoria_nao_funcional) são
--- preservados e as seeds usam INSERT IGNORE. Repetir o script sem erro é
--- o contrato (PoC sem histórico a preservar — Assumptions da spec).
+-- execução (DROP IF EXISTS na ordem das chaves + CREATE IF NOT EXISTS) e os
+-- catálogos removidos pela feature 005 (tipo_requisito, categoria_nao_funcional)
+-- são dropados se ainda existirem em bases antigas. O catálogo indicador é
+-- preservado (seeds com INSERT IGNORE). Repetir o script sem erro é o
+-- contrato (PoC sem histórico a preservar — Assumptions da spec).
 -- ============================================================================
 
 CREATE DATABASE IF NOT EXISTS restmetas
@@ -24,6 +25,12 @@ DROP TABLE IF EXISTS requisito_kpi;
 DROP TABLE IF EXISTS meta;
 DROP TABLE IF EXISTS trabalho_geracao;
 DROP TABLE IF EXISTS kpi;
+
+-- Feature 005: catálogos de domínio removidos (FR-001/FR-002) — o DROP
+-- garante a remoção em bases antigas; bases novas nunca os criam. Os
+-- valores passam a viver nos domínios das colunas de requisito_kpi.
+DROP TABLE IF EXISTS categoria_nao_funcional;
+DROP TABLE IF EXISTS tipo_requisito;
 
 -- ----------------------------------------------------------------------------
 -- indicador: catálogo de indicadores (não populado pela API)
@@ -69,15 +76,17 @@ CREATE TABLE IF NOT EXISTS kpi (
 ) ENGINE=InnoDB;
 
 -- ----------------------------------------------------------------------------
--- meta: metas por KPI (por ano/periodo) — geradas pela etapa META
--- uq_meta_kpi_periodo: identidade lógica da meta (FR-021 / research R6).
+-- meta: metas por KPI (por periodo_referencia) — geradas pela etapa META
+-- Feature 005: coluna `ano` removida (FR-006) — periodo_referencia é a
+-- única referência temporal; o realinhamento de ano (FR-008a) acontece na
+-- aplicação sobre o prefixo AAAA-MM.
+-- uq_meta_kpi_periodo: identidade lógica da meta (FR-007/FR-021 / R5/R6).
 -- Observação: NULL em índice único não colide no MySQL; o dedup de
 -- periodo_referencia NULL é garantido pela aplicação (service/dedup.go).
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS meta (
     id                   INT UNSIGNED    NOT NULL AUTO_INCREMENT,
     kpi_id               INT UNSIGNED    NOT NULL,
-    ano                  SMALLINT UNSIGNED NOT NULL,
     periodo_referencia   VARCHAR(20)     NULL,
     valor_meta_numerica  DECIMAL(15,4)   NULL,
     valor_meta_percentual DECIMAL(7,4)   NULL,
@@ -91,27 +100,7 @@ CREATE TABLE IF NOT EXISTS meta (
         ON UPDATE CASCADE
         ON DELETE RESTRICT,
     INDEX idx_meta_kpi (kpi_id),
-    UNIQUE KEY uq_meta_kpi_periodo (kpi_id, ano, periodo_referencia)
-) ENGINE=InnoDB;
-
--- ----------------------------------------------------------------------------
--- tipo_requisito: tipos fixos usados pelo codigo (1=TECNICO, 2=NAO_FUNCIONAL)
--- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS tipo_requisito (
-    id          INT UNSIGNED NOT NULL,
-    nome        VARCHAR(50)  NOT NULL,
-    descricao   VARCHAR(255) NULL,
-    PRIMARY KEY (id)
-) ENGINE=InnoDB;
-
--- ----------------------------------------------------------------------------
--- categoria_nao_funcional: lookup por nome (usado pelo gerador Ollama)
--- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS categoria_nao_funcional (
-    id    INT UNSIGNED NOT NULL AUTO_INCREMENT,
-    nome  VARCHAR(100) NOT NULL,
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_categoria_nome (nome)
+    UNIQUE KEY uq_meta_kpi_periodo (kpi_id, periodo_referencia)
 ) ENGINE=InnoDB;
 
 -- ----------------------------------------------------------------------------
@@ -147,32 +136,24 @@ CREATE TABLE IF NOT EXISTS trabalho_geracao (
 
 -- ----------------------------------------------------------------------------
 -- requisito_kpi: requisitos tecnicos e nao funcionais gerados por KPI
+-- Feature 005: tipo_requisito e categoria são domínios textuais sem FK
+-- (FR-003/FR-011); as tabelas de catálogo deixaram de existir (FR-001/FR-002).
 -- uq_requisito_kpi_codigo: identidade lógica do requisito (FR-021 / R6)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS requisito_kpi (
     id                        INT UNSIGNED  NOT NULL AUTO_INCREMENT,
     kpi_id                    INT UNSIGNED  NOT NULL,
-    tipo_requisito_id         INT UNSIGNED  NOT NULL,
+    tipo_requisito            VARCHAR(15)   NOT NULL,  -- 'TECNICO' | 'NAO_FUNCIONAL'
     codigo                    VARCHAR(30)   NOT NULL,
     titulo                    VARCHAR(255)  NOT NULL,
     descricao                 TEXT          NOT NULL,
-    categoria_nao_funcional_id INT UNSIGNED NULL,
+    categoria                 VARCHAR(50)   NULL,      -- grafia do catálogo antigo; NULL em técnicos
     prioridade                VARCHAR(20)   NOT NULL,
     complexidade_estimada     VARCHAR(30)   NOT NULL,
-    status                    VARCHAR(30)   NOT NULL DEFAULT 'APROVADO',
-    criado_por                VARCHAR(50)   NOT NULL DEFAULT 'OLLAMA_GENERATOR',
     data_criacao              DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     CONSTRAINT fk_requisito_kpi
         FOREIGN KEY (kpi_id) REFERENCES kpi (id)
-        ON UPDATE CASCADE
-        ON DELETE RESTRICT,
-    CONSTRAINT fk_requisito_tipo
-        FOREIGN KEY (tipo_requisito_id) REFERENCES tipo_requisito (id)
-        ON UPDATE CASCADE
-        ON DELETE RESTRICT,
-    CONSTRAINT fk_requisito_categoria
-        FOREIGN KEY (categoria_nao_funcional_id) REFERENCES categoria_nao_funcional (id)
         ON UPDATE CASCADE
         ON DELETE RESTRICT,
     INDEX idx_requisito_kpi (kpi_id),
@@ -182,22 +163,6 @@ CREATE TABLE IF NOT EXISTS requisito_kpi (
 -- ============================================================================
 -- Seeds (valores ASCII, sem acentos ou caracteres especiais; idempotentes)
 -- ============================================================================
-
--- IDs 1 e 2 sao fixos no codigo (service/kpi_service.go)
-INSERT IGNORE INTO tipo_requisito (id, nome, descricao) VALUES
-    (1, 'TECNICO',       'Requisito tecnico'),
-    (2, 'NAO_FUNCIONAL', 'Requisito nao funcional');
-
--- Categorias usadas pelo lookup de nome (service/kpi_service.go)
--- Ajuste os nomes conforme o que o modelo Ollama retorna no campo "categoria"
-INSERT IGNORE INTO categoria_nao_funcional (nome) VALUES
-    ('Seguranca'),
-    ('Desempenho'),
-    ('Confiabilidade'),
-    ('Usabilidade'),
-    ('Portabilidade'),
-    ('Manutenibilidade'),
-    ('Compatibilidade');
 
 -- Exemplos de indicadores (a API nao insere nesta tabela)
 -- INSERT INTO indicador (nome, descricao, unidade_medida) VALUES

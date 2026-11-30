@@ -20,5 +20,6 @@ DELETE FROM requisito_kpi;
 -- 3. Metas do KPI (FK para kpi)
 DELETE FROM meta;
 
--- 4. KPIs (catálogos indicador/tipo_requisito/categoria_nao_funcional preservados)
+-- 4. KPIs (catálogo indicador preservado; tipo_requisito/categoria_nao_funcional
+--    não existem mais — feature 005, os valores vivem em requisito_kpi)
 DELETE FROM kpi;

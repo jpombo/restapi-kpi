@@ -16,7 +16,7 @@ por etapa** do processamento.
 |------|--------------|------------|
 | Go 1.21+ | **Sim** | Compilação e execução do serviço |
 | MySQL 8.x | **Sim** | Banco `restmetas` (DDL em `scripts/schema.sql`) |
-| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; a geração em segundo plano falha de forma controlada → status `Falha Metas`/`Falha Requisitos` com retry após o cooldown. Modelo usado: `kpi-requirement-generator` (recriável com `scripts/Modelfile`) |
+| Ollama | Não (opcional) | Sem ele, **criação e consulta de KPI funcionam normalmente**; a geração em segundo plano falha de forma controlada → status `Falha Metas`/`Falha Requisitos` com retry após o cooldown. Modelo padrão: `llama3.1:8b` — alternativa `phi4-mini` via `OLLAMA_MODEL` (ver [Benchmark de modelos](#benchmark-de-modelos-ollama)) |
 
 > **Nota de hardware**: o Ollama pode consumir 100% da CPU em máquinas antigas.
 > Durante o desenvolvimento, valide os endpoints sem Ollama antes de subi-lo.
@@ -35,8 +35,8 @@ fora do versionamento:
 | `DB_LOCAL` | Senha do MySQL — o caractere `_` é interpretado como `&` |
 | `DB_NAME` | Nome do banco (`restmetas`) |
 | `OLLAMA_URL` | URL base do Ollama |
-| `OLLAMA_MODEL` | Nome do modelo a usar — valor preservado em `scripts/ollama.env` |
-| `OLLAMA_TIMEOUT` | Timeout do Ollama em segundos (padrão: 600) |
+| `OLLAMA_MODEL` | Nome do modelo a usar — padrão `llama3.1:8b` (gravado em `scripts/ollama.env`); alternativa: `phi4-mini` |
+| `OLLAMA_TIMEOUT` | Timeout do Ollama em segundos (padrão: 1200) |
 
 > **Fallback versionado**: `OLLAMA_MODEL` também está gravado em
 > [`scripts/ollama.env`](scripts/ollama.env), versionado no repositório —
@@ -52,8 +52,13 @@ fora do versionamento:
 mysql -u <usuario> -p < scripts/schema.sql
 ```
 
-O script cria o banco `restmetas`, as tabelas e os seeds necessários
-(`tipo_requisito` com IDs fixos 1 e 2, categorias não funcionais).
+O script cria o banco `restmetas` e as tabelas — **sem** os catálogos
+`tipo_requisito` e `categoria_nao_funcional`: `requisito_kpi` grava
+`tipo_requisito` (`TECNICO` \| `NAO_FUNCIONAL`) e `categoria` (nomes do catálogo
+antigo, ex.: `Seguranca`) como domínios textuais, sem FK; `meta` não tem a
+coluna `ano` (identidade por `kpi_id` + `periodo_referencia`). Valores fora do
+domínio são **normalizados** antes da gravação (defaults `Confiabilidade` e
+`META_NUMERICA`).
 
 > A tabela `indicador` **não é populada pela API**. Insira ao menos um
 > indicador manualmente antes de criar KPIs — a criação retorna **404** com
@@ -62,22 +67,68 @@ O script cria o banco `restmetas`, as tabelas e os seeds necessários
 
 ## Modelo do Ollama
 
-A definição completa do modelo que gera requisitos está versionada em
-[`scripts/Modelfile`](scripts/Modelfile) — extraída de
-`ollama show kpi-requirement-generator`: base `mistral:7b-instruct-q4_0`,
-prompt de sistema, template de chat e parâmetros (`temperature 0.3`,
-`top_k 40`, `top_p 0.9`, `num_ctx 4096`, `repeat_penalty 1.1`, stops).
+O modelo usado pelas etapas de geração é definido por `OLLAMA_MODEL`
+(precedência: variável de processo > `.env` > `scripts/ollama.env`):
 
-Para recuperar o mesmo comportamento numa máquina nova (ou após perder o
-modelo):
+- **Padrão**: `llama3.1:8b` — gravado em [`scripts/ollama.env`](scripts/ollama.env)
+  (versionado).
+- **Alternativa**: `phi4-mini` — para usar, basta definir `OLLAMA_MODEL=phi4-mini`
+  no `.env` (ou trocar o valor em `scripts/ollama.env`); nenhum código muda.
+  **Risco**: geração descontrolada (bench: 1 timeout em 1 execução) —
+  `OLLAMA_TIMEOUT` (padrão 1200 s) encerra a chamada e a etapa vira falha
+  controlada com retry.
+
+> O contrato JSON das duas etapas de geração é instruído **no código**
+> (`instrucaoMetas` e `instrucaoRequisitos` em `service/kpi_service.go`),
+> e não em system prompt de modelo — por isso modelos base como
+> `llama3.1:8b` funcionam sem `ollama create` do `Modelfile`.
+
+Para recriar do zero uma máquina com o mesmo comportamento de prompt do projeto
+há o [`scripts/Modelfile`](scripts/Modelfile) — receita **opcional** do modelo
+customizado `kpi-requirement-generator`, derivada da **mesma base do padrão**
+(`llama3.1:8b`): SYSTEM de disciplina de JSON e qualidade (o contrato de cada
+etapa vem do código, sem formatos conflitantes), parâmetros `temperature 0.3`,
+`top_k 40`, `top_p 0.9`, `num_ctx 4096` e `repeat_penalty 1.1`, **sem**
+template/stops próprios — herda os nativos do llama3.1:8b (o ChatML e os
+stops `</s>`/`USER:`/`ASSISTANT:` da antiga base `mistral:7b-instruct-q4_0`
+degradavam a geração):
 
 ```bash
 ollama create kpi-requirement-generator -f scripts/Modelfile
 ```
 
-O nome criado deve ser igual ao de `OLLAMA_MODEL` (`scripts/ollama.env`) —
-o `Modelfile` define **como** o modelo é feito, o `ollama.env` define **qual**
-modelo a API chama.
+Para usar esse modelo customizado, aponte `OLLAMA_MODEL=kpi-requirement-generator`
+— o `Modelfile` define **como** o modelo é feito, o `ollama.env`/`.env` define
+**qual** modelo a API chama.
+
+## Benchmark de modelos (Ollama)
+
+**Data**: 23/11/2026 — comparação dos modelos locais com um único prompt de
+teste (3 requisitos + 2 metas, limite 0–5 falhas, 3 meses), `temperature 0.3`,
+`num_ctx 4096`, execução sequencial (sem paralelismo — Constituição V), 2
+execuções por modelo. Modelo customizado `kpi-requirement-generator` não
+participou (era o modelo em uso na data do teste).
+
+| Modelo | Tempo por resposta | Velocidade | Conformidade com o prompt |
+|---|---|---|---|
+| **phi4-mini** | ~2 min | **2,24 tok/s** | ✓ 2/2 — 3 req + 2 metas em PT-BR; **1ª tentativa de run estourou timeout de 900 s** (geração sem fim), retry normal |
+| **llama3.1:8b** | ~3,5 min | 1,46 tok/s | ✓ 2/2 — perfeito: 3 req + 2 metas, PT-BR, restrições 0–5 e 3 meses replicadas fielmente |
+| kpi-requirement-generator-fast | ~2–5 min | ~1,5 tok/s | ✗/~ não obedeceu o prompt genérico (run 1: JSON em inglês, sem metas; run 2: JSON no formato do app) |
+| qwen2.5-coder:14b | ~5–6,5 min | 0,83 tok/s | ✓ 2/2 — qualidade boa, o mais lento (14B numa CPU antiga) |
+
+**Conclusão**: `llama3.1:8b` é o **padrão** pela combinação qualidade +
+robustez (100% conforme, sem anomalias); `phi4-mini` é a alternativa
+**rápida** (~2× mais tokens/s) com o risco de geração descontrolada
+mitigado pelo `OLLAMA_TIMEOUT` (1200 s → falha controlada + retry por etapa).
+Modelos `qwen2.5-coder:14b`, `kpi-requirement-generator-fast` e
+`mistral:7b-instruct-q4_0` (base antiga do Modelfile) foram removidos do
+Ollama local (23/11/2026); `kpi-requirement-generator` é recriável pelo
+[`scripts/Modelfile`](scripts/Modelfile).
+
+> Trocar `OLLAMA_MODEL` altera o **comportamento de geração** do pipeline
+> (qualidade e formato do JSON retornado são do modelo) — unit tests não são
+> afetados (dublês, sem Ollama), mas valide o E2E (criar KPI → `PROCESSADO`)
+> após qualquer troca.
 
 ## Executando o serviço
 
@@ -100,11 +151,11 @@ execução.
   visíveis nas consultas (`erro_processamento` expõe o motivo em PT-BR).
   Retry é **por etapa**, após cooldown (15 min até 5 falhas; 24 h da 6ª em
   diante).
-- **Coerência de datas (FR-022)**: o `ano` de cada meta é sempre o ano de
-  criação do KPI (fuso `America/Sao_Paulo`); `periodo_referencia` (`AAAA-MM`)
-  tem o prefixo de ano realinhado na geração (ex.: `2023-07` → `2026-07`) e o
-  merge com `reset=false` descarta metas existentes fora do ano. Requisitos
-  usam `data_criacao` do instante da geração.
+- **Coerência de período (FR-008a)**: `periodo_referencia` (`AAAA-MM`) tem o
+  prefixo de ano realinhado na geração ao ano de criação do KPI (fuso
+  `America/Sao_Paulo`; ex.: `2023-07` → `2026-07`) — `meta` **não** tem coluna
+  `ano` e o merge com `reset=false` preserva as metas existentes por período.
+  Requisitos usam `data_criacao` do instante da geração.
 - **Encerramento gracioso** (`Ctrl+C` / `SIGTERM`): cancela o contexto →
   drena o agente (timeout 5 s) → `server.Shutdown` (timeout 10 s) → fecha o
   banco **por último**. Gerações em andamento abortam sem virar falha de

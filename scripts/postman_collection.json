@@ -212,7 +212,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "kpis", "{{kpiId}}"]
         },
-        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}."
+        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}. Asserts: metas SEM a chave 'ano' (FR-008), 'tipo_meta_realizado' restrito ao dominio META_PERCENTUAL|META_NUMERICA|META_LOGICA (FR-009) e 'categoria' dos requisitos nao funcionais na grafia do catalogo antigo (FR-011)."
       },
       "event": [
         {
@@ -254,6 +254,21 @@
               "        pm.expect(json).to.not.have.property('requisitos_gerados');",
               "    }",
               "    // Falha *: sem assercao — conjunto vigente depende do historico",
+              "});",
+              "pm.test('metas sem a chave ano (FR-008)', () => {",
+              "    const json = pm.response.json();",
+              "    (json.metas || []).forEach(m => pm.expect(m).to.not.have.property('ano'));",
+              "});",
+              "pm.test('tipo_meta_realizado no dominio (FR-009)', () => {",
+              "    const json = pm.response.json();",
+              "    const dominio = ['META_PERCENTUAL', 'META_NUMERICA', 'META_LOGICA'];",
+              "    (json.metas || []).forEach(m => pm.expect(dominio).to.include(m.tipo_meta_realizado));",
+              "});",
+              "pm.test('categoria na grafia do catalogo (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    const categorias = ['Seguranca', 'Desempenho', 'Confiabilidade', 'Usabilidade', 'Portabilidade', 'Manutenibilidade', 'Compatibilidade'];",
+              "    const nfs = (json.requisitos_gerados && json.requisitos_gerados.requisitos_nao_funcionais) || [];",
+              "    nfs.forEach(r => pm.expect(categorias).to.include(r.categoria));",
               "});"
             ]
           }

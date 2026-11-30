@@ -1,7 +1,7 @@
 # Dados e persistência
 
 > Projeto **PoC de estudo** — data: 18/11/2026. **Fonte da verdade do
-> schema**: `scripts/schema.sql` (atualizado pela feature 004 no mesmo change;
+> schema**: `scripts/schema.sql` (atualizado pela feature 005 no mesmo change;
 > esta documentação só o descreve).
 
 ## Glossário
@@ -18,10 +18,12 @@ Banco: `restmetas` (MySQL 8.x, `utf8mb4`).
 | `indicador` | Catálogo de indicadores; FK do KPI | **Manualmente** (a API não insere — exemplo de INSERT comentado no DDL) |
 | `kpi` | Indicadores de desempenho + projeção de status por etapa | API (`POST /api/v1/kpis`) |
 | `trabalho_geracao` | **Fila de trabalhos** que alimenta o agente (uma linha por execução de etapa) | Criação do KPI (`origem = AUTOMATICA`, 2 linhas) e `POST /kpis/{id}/generate-structure` (`origem = MANUAL`) |
-| `meta` | Metas por KPI (ano/período), geradas pela etapa META | Agente em segundo plano (FR-006) |
-| `tipo_requisito` | Lookup: 1 = TÉCNICO, 2 = NÃO FUNCIONAL | Seed do DDL (IDs **fixos no código**) |
-| `categoria_nao_funcional` | Lookup por nome para requisitos não funcionais | Seed do DDL (7 categorias) |
-| `requisito_kpi` | Requisitos gerados por KPI | Agente em segundo plano, etapa REQUISITO (FR-006) |
+| `meta` | Metas por KPI (período `AAAA-MM`), geradas pela etapa META | Agente em segundo plano (FR-006) |
+| `requisito_kpi` | Requisitos gerados por KPI (tipos/categorias como domínios textuais) | Agente em segundo plano, etapa REQUISITO (FR-006) |
+
+> As tabelas de catálogo `tipo_requisito` e `categoria_nao_funcional` foram
+> **removidas** (feature 005): tipo e categoria passaram a ser domínios
+> textuais gravados direto em `requisito_kpi` (FR-003/FR-011).
 
 ## Colunas principais
 
@@ -74,45 +76,51 @@ modelo decide), `status` (`PENDENTE` | `EM_PROCESSAMENTO` | `CONCLUIDO` |
 
 ### meta
 
-`id` (PK), `kpi_id` (FK → `kpi`), `ano`, `periodo_referencia`,
+`id` (PK), `kpi_id` (FK → `kpi`), `periodo_referencia` (`AAAA-MM`),
 `valor_meta_numerica` (DECIMAL 15,4), `valor_meta_percentual` (DECIMAL 7,4),
-`valor_meta_min`, `valor_meta_max`, `tipo_meta_realizado`, `observacao`.
+`valor_meta_min`, `valor_meta_max`, `tipo_meta_realizado`
+(`META_PERCENTUAL` | `META_NUMERICA` | `META_LOGICA`), `observacao`.
 
-- **Índice único** `uq_meta_kpi_periodo (kpi_id, ano, periodo_referencia)` —
-  identidade lógica da meta (FR-021). Em MySQL, `NULL` em índice único não
-  colide; o dedup de `periodo_referencia NULL` é garantido pela aplicação
-  (`service/dedup.go`).
-- **Coerência de datas (FR-022)**: `ano` = ano de `kpi.data_criacao` em
-  `America/Sao_Paulo`; `periodo_referencia` `AAAA-MM` tem o prefixo de ano
-  realinhado na geração; existentes fora do ano são descartados no merge
-  com `reset=false`.
+- **A coluna `ano` foi removida** (feature 005, FR-006): a única referência
+  temporal da meta é `periodo_referencia`.
+- **Índice único** `uq_meta_kpi_periodo (kpi_id, periodo_referencia)` —
+  identidade lógica da meta (FR-006/FR-007). Em MySQL, `NULL` em índice
+  único não colide; o dedup de `periodo_referencia NULL` é garantido pela
+  aplicação (`service/dedup.go`).
+- **Coerência de período (FR-008a)**: na geração, o prefixo de ano do
+  `periodo_referencia` é **realinhado** ao ano de `kpi.data_criacao` em
+  `America/Sao_Paulo` (função `models.RealinharAnoPeriodo`); **não há**
+  `DELETE` por `ano` no merge — com `reset=false` as existentes são
+  preservadas e só as distintas por `periodo_referencia` entram.
 - Valores monetários exibidos na documentação em formato brasileiro
   (ex.: `R$ 1.234,56`); no banco, armazenados em DECIMAL.
 
-### tipo_requisito
-
-`id` (PK, **sem auto-increment** — IDs 1 e 2 fixos no código de
-`service/kpi_service.go`), `nome`, `descricao`.
-
-Seed: `(1, 'TECNICO')`, `(2, 'NAO_FUNCIONAL')`.
-
-### categoria_nao_funcional
-
-`id` (PK), `nome` (UNIQUE). Lookup **por nome** no fluxo de geração: se o
-modelo Ollama retornar uma categoria fora do seed, `categoria_nao_funcional_id`
-fica `NULL` (o requisito ainda é gravado).
-
 ### requisito_kpi
 
-`id` (PK), `kpi_id` (FK → `kpi`), `tipo_requisito_id` (FK → `tipo_requisito`),
-`codigo`, `titulo`, `descricao`, `categoria_nao_funcional_id` (FK opcional),
-`prioridade`, `complexidade_estimada`, `status` (padrão `APROVADO`),
-`criado_por` (padrão `OLLAMA_GENERATOR`), `data_criacao` (padrão `NOW()` —
-instante da geração, coerente com o KPI — FR-022).
+`id` (PK), `kpi_id` (FK → `kpi`), `tipo_requisito` (domínio `TECNICO` |
+`NAO_FUNCIONAL` — FR-003), `codigo`, `titulo`, `descricao`, `categoria`
+(domínio textual da grafia do catálogo antigo, `NULL` em técnicos —
+FR-011), `prioridade`, `complexidade_estimada`, `data_criacao` (padrão
+`NOW()` — instante da geração).
 
+- **Removidas** (feature 005, FR-010): as colunas `status` e `criado_por`.
 - **Índice único** `uq_requisito_kpi_codigo (kpi_id, codigo)` — identidade
-  lógica do requisito (FR-021); dedup em memória antes do INSERT
+  lógica do requisito (FR-007); dedup em memória antes do INSERT
   (`service/dedup.go`) + índice como garantia.
+
+### Regras de normalização de domínio (feature 005)
+
+Aplicadas em `service/normalizacao.go` **antes** de qualquer INSERT — a
+entrada do modelo é livre e o banco guarda valores canônicos:
+
+| Regra | Entrada livre | Saída canônica |
+|-------|---------------|----------------|
+| Categoria não funcional (`normalizarCategoria`, FR-005/FR-013) | `seguranca`, `SEGURANCA`, `performance`, `disponibilidade`, … | 7 valores da grafia do catálogo antigo (ex.: `Seguranca`, `Desempenho`) com alias mapeados; default `Confiabilidade` sem correspondência |
+| Tipo de meta (`normalizarTipoMeta`, FR-009) | `META`, `meta_percentual`, `percentual`, `numero`, `sim_nao`, … | `META_PERCENTUAL` \| `META_NUMERICA` \| `META_LOGICA`; default `META_NUMERICA` sem correspondência |
+
+> O `tipo_requisito` não passa por normalização: vem da lista de origem na
+> resposta do modelo (`RequisitosTecnicos` → `TECNICO`,
+> `RequisitosNaoFuncionais` → `NAO_FUNCIONAL` — FR-003).
 
 ## Transações e atomicidade
 
@@ -144,11 +152,13 @@ transação:
 2. **Reset** (`reset = true`): `DELETE` do conjunto antigo da etapa no KPI —
    na **mesma transação** da escrita dos novos registros (FR-015);
    `reset = false`: INSERT com filtro anti-duplicidade (existentes
-   preservados — FR-021); no caso de metas, `DELETE` prévio das existentes
-   cujo `ano` difere do ano de criação do KPI (FR-022).
+   preservados — FR-007); **não há** `DELETE` por `ano` (a coluna foi
+   removida — FR-006).
 3. **Escrita**: metas ou requisitos novos (dedup em memória antes do INSERT);
-   metas ainda têm `ano` forçado e `periodo_referencia` realinhados ao ano de
-   criação (FR-022).
+   metas têm `periodo_referencia` com o prefixo de ano realinhado ao ano de
+   criação do KPI (FR-008a) e `tipo_meta_realizado` normalizado
+   (`normalizarTipoMeta`); requisitos têm `tipo_requisito`/`categoria`
+   normalizados antes do INSERT.
 4. **Sucesso**: `CONCLUIDO` no trabalho + projeção de status do KPI
    (META concluída → `Gerando Requisitos`; REQUISITO concluído → `PROCESSADO`).
 5. **Falha** (Ollama, JSON inválido ou persistência): rollback da transação
@@ -172,9 +182,9 @@ transação:
 | Regra | Detalhe |
 |-------|---------|
 | Senhas/credenciais | Somente variáveis de ambiente (`DB_*`, `OLLAMA_*`); nunca em código ou nesta documentação |
-| Idempotência de seeds | `CREATE DATABASE/TABLE IF NOT EXISTS` — o DDL pode ser reexecutado (tabelas transacionais são recriadas; catálogos preservados com `INSERT IGNORE`) |
+| Idempotência de seeds | `CREATE DATABASE/TABLE IF NOT EXISTS` — o DDL pode ser reexecutado duas vezes seguidas sem erro (FR-012) |
 | Formato de data/hora | Datas documentadas em dd/mm/aaaa; colunas `DATETIME` com `NOW()` |
-| Escopo desta documentação | Somente docs — `scripts/schema.sql` foi alterado pela **feature 004** (mesmo change do código); esta página o descreve |
+| Escopo desta documentação | Somente docs — `scripts/schema.sql` foi alterado pela **feature 005** (mesmo change do código); esta página o descreve |
 
 ## Divergências encontradas
 
@@ -184,7 +194,8 @@ feature). Formato: artefato · item · valor no código · valor no artefato.
 | Data | Artefato | Item | Código | Artefato | Ação |
 |------|----------|------|--------|----------|------|
 | 18/11/2026 | — | Nenhuma divergência de caminhos, métodos, tabelas ou colunas entre `routes/route.go`/`service/`, `scripts/postman_collection.json` e `scripts/schema.sql` | | | Nenhuma |
-| 20/11/2026 | — | Nenhuma divergência após FR-022 (sem mudança de schema; só serviço/tests/docs) | | | Nenhuma |
+| 20/11/2026 | — | Nenhuma divergência após a FR-022 da 004 (renomeada FR-008a pela 005; sem mudança de schema; só serviço/tests/docs) | | | Nenhuma |
+| 22/11/2026 | — | Nenhuma divergência após a feature 005: `scripts/schema.sql`, código e docs descrevem o mesmo schema (sem catálogos, sem `ano` em `meta`, sem `status`/`criado_por` em `requisito_kpi`) | | | Nenhuma |
 
 ## Observações
 

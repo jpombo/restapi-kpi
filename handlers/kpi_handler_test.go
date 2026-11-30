@@ -587,7 +587,7 @@ func TestGetKPI_Sucesso(t *testing.T) {
 				DataCriacao: time.Now(),
 			}
 			metas := []models.Meta{
-				{ID: 100, KPIID: 10, Ano: 2026, TipoMetaRealizado: "REAL"},
+				{ID: 100, KPIID: 10, TipoMetaRealizado: "META_PERCENTUAL"},
 			}
 			return kpi, metas, nil
 		},
@@ -614,6 +614,48 @@ func TestGetKPI_Sucesso(t *testing.T) {
 	if _, ok := body["requisitos_gerados"]; ok {
 		t.Errorf("requisitos_gerados não deveria aparecer sem conjunto vigente: %v",
 			body["requisitos_gerados"])
+	}
+}
+
+// T021/US2 — FR-008: itens de `metas` em GET /kpis/{id} NÃO incluem a chave
+// `ano` (contracts/kpi-api.md §2).
+func TestGetKPI_MetasSemChaveAno(t *testing.T) {
+	fake := &fakeKPIProvider{
+		getFn: func(id uint) (*models.KPI, []models.Meta, error) {
+			kpi := &models.KPI{
+				ID: 10, IndicadorID: 1, Nome: "KPI Teste",
+				Objetivo: "Reduzir falhas", Ativo: true,
+				DataCriacao: time.Now(), Status: models.StatusProcessado,
+			}
+			metas := []models.Meta{
+				{ID: 100, KPIID: 10, TipoMetaRealizado: "META_PERCENTUAL"},
+				{ID: 101, KPIID: 10, TipoMetaRealizado: "META_NUMERICA"},
+			}
+			return kpi, metas, nil
+		},
+	}
+	h := NewKPIHandler(fake).GetKPI
+	rec := doRequest(t, h, http.MethodGet, "", map[string]string{"id": "10"})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d (corpo: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	metas, ok := body["metas"].([]interface{})
+	if !ok || len(metas) != 2 {
+		t.Fatalf("esperava 2 metas na resposta, obteve: %v", body["metas"])
+	}
+	for i, item := range metas {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			t.Fatalf("meta %d não é objeto: %v", i, item)
+		}
+		if _, temAno := m["ano"]; temAno {
+			t.Errorf("meta %d não pode expor a chave `ano` (FR-008): %v", i, m)
+		}
+		if tipo, _ := m["tipo_meta_realizado"].(string); tipo != "META_PERCENTUAL" && tipo != "META_NUMERICA" {
+			t.Errorf("meta %d com tipo_meta_realizado fora do domínio: %q (FR-009)", i, tipo)
+		}
 	}
 }
 

@@ -25,13 +25,14 @@ func FormatDataHoraPTBR(t time.Time) string {
 
 // AnoEmSP devolve o ano do instante no fuso America/Sao_Paulo — mesma base
 // de tempo da apresentação de datas (Constituição VI). É o ano usado para
-// ancorar o `ano` das metas na data de criação do KPI (FR-022).
+// realinhar o prefixo de `periodo_referencia` das metas na data de criação
+// do KPI (FR-008a).
 func AnoEmSP(t time.Time) uint {
 	return uint(t.In(zonaSP).Year())
 }
 
 // RealinharAnoPeriodo troca o prefixo de ano de um `periodo_referencia` no
-// formato AAAA-MM para o ano informado (FR-022). Períodos fora do formato
+// formato AAAA-MM para o ano informado (FR-008a). Períodos fora do formato
 // (ex.: "MENSAL") ou com menos de 5 caracteres são devolvidos inalterados.
 func RealinharAnoPeriodo(periodo string, ano uint) string {
 	if len(periodo) < 5 || periodo[4] != '-' {
@@ -90,6 +91,13 @@ const (
 	TrabalhoEmProcessamento  = "EM_PROCESSAMENTO"
 	TrabalhoConcluido        = "CONCLUIDO"
 	TrabalhoFalha            = "FALHA"
+)
+
+// Domínio textual de requisito_kpi.tipo_requisito (FR-003; research R2) —
+// substitui os inteiros 1/2 do catálogo tipo_requisito removido.
+const (
+	TipoReqTecnico      = "TECNICO"
+	TipoReqNaoFuncional = "NAO_FUNCIONAL"
 )
 
 // TrabalhoGeracao é o espelho Go da tabela trabalho_geracao (fila que
@@ -181,28 +189,26 @@ type GeneratedRequirements struct {
 }
 
 type RequisitoKPI struct {
-	ID                      uint      `db:"id"`
-	KPIID                   uint      `db:"kpi_id"`
-	TipoRequisitoID         uint      `db:"tipo_requisito_id"`
-	Codigo                  string    `db:"codigo"`
-	Titulo                  string    `db:"titulo"`
-	Descricao               string    `db:"descricao"`
-	CategoriaNaoFuncionalID *uint     `db:"categoria_nao_funcional_id"`
-	Prioridade              string    `db:"prioridade"`
-	ComplexidadeEstimada    string    `db:"complexidade_estimada"`
-	Status                  string    `db:"status"`
-	CriadoPor               string    `db:"criado_por"`
-	DataCriacao             time.Time `db:"data_criacao"`
+	ID                   uint      `db:"id"`
+	KPIID                uint      `db:"kpi_id"`
+	TipoRequisito        string    `db:"tipo_requisito"` // domínio 'TECNICO'|'NAO_FUNCIONAL' (FR-003)
+	Codigo               string    `db:"codigo"`
+	Titulo               string    `db:"titulo"`
+	Descricao            string    `db:"descricao"`
+	Categoria            *string   `db:"categoria"` // domínio do catálogo antigo; NULL em técnicos (FR-011)
+	Prioridade           string    `db:"prioridade"`
+	ComplexidadeEstimada string    `db:"complexidade_estimada"`
+	DataCriacao          time.Time `db:"data_criacao"`
 }
 
 // Meta é a linha da tabela `meta` e também o shape das metas sugeridas
 // pelo Ollama na etapa de metas (FR-006): as tags json alimentam o
 // parseMetasResponse (`metas_sugeridas`); id/kpi_id são atribuídos pela
-// aplicação e ignorados na resposta do modelo.
+// aplicação e ignorados na resposta do modelo. A coluna `ano` foi removida
+// (FR-006) — periodo_referencia é a única referência temporal.
 type Meta struct {
 	ID                  uint     `json:"-" db:"id"`
 	KPIID               uint     `json:"-" db:"kpi_id"`
-	Ano                 uint     `json:"ano" db:"ano"`
 	PeriodoReferencia   *string  `json:"periodo_referencia" db:"periodo_referencia"`
 	ValorMetaNumerica   *float64 `json:"valor_meta_numerica" db:"valor_meta_numerica"`
 	ValorMetaPercentual *float64 `json:"valor_meta_percentual" db:"valor_meta_percentual"`
@@ -321,9 +327,10 @@ func (k KPIResponse) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// MetaResponse é o item de meta de GET /kpis/{id} — sem `ano` (FR-008;
+// contracts/kpi-api.md §2).
 type MetaResponse struct {
 	ID                  uint     `json:"id"`
-	Ano                 uint     `json:"ano"`
 	PeriodoReferencia   *string  `json:"periodo_referencia"`
 	ValorMetaNumerica   *float64 `json:"valor_meta_numerica,omitempty"`
 	ValorMetaPercentual *float64 `json:"valor_meta_percentual,omitempty"`

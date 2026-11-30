@@ -88,10 +88,19 @@ sequenceDiagram
   etapa falha**, após o cooldown (FR-017).
 - Reset manual (`Gerar Estrutura` com `reset=true`) re-enfileira a etapa e o
   `DELETE` do conjunto antigo acontece na transação de conclusão.
-- **Coerência de datas (FR-022)**: na conclusão da META, o `ano` de cada meta
-  é forçado ao ano de criação do KPI (fuso SP) e o prefixo de
-  `periodo_referencia` é realinhado; no merge com `reset=false`, um `DELETE`
-  prévio descarta metas existentes cujo `ano` difere do ano de criação.
+- **Coerência de período (FR-008a)**: na conclusão da META, o prefixo de ano
+  de `periodo_referencia` é realinhado ao ano de criação do KPI (fuso SP);
+  não há coluna `ano` nem `DELETE` por `ano` — no merge com `reset=false`
+  apenas as distintas por `periodo_referencia` são inseridas. Requisitos são
+  gravados com `tipo_requisito`/`categoria` como domínios textuais
+  (FR-003/FR-011) — **sem lookup em tabela de catálogo**.
+- **Contrato JSON no prompt**: a instrução de shape das duas etapas é
+  embutida no próprio prompt pelo serviço (`instrucaoMetas` e
+  `instrucaoRequisitos` em `service/kpi_service.go`) — não depende de
+  system prompt de modelo customizado, então modelos base (ex.:
+  `llama3.1:8b`) funcionam via `OLLAMA_MODEL` sem `ollama create`
+  (`scripts/Modelfile` é só uma receita opcional; ver README
+  "Modelo do Ollama").
 
 ### 3. Gerar Estrutura (`POST /api/v1/kpis/{id}/generate-structure`)
 
@@ -157,7 +166,7 @@ planas.
 
 | Aspecto | Comportamento |
 |---------|---------------|
-| Timeout do Ollama | Variável `OLLAMA_TIMEOUT` (segundos, padrão 600); cliente HTTP próprio em `ollama/client.go` |
+| Timeout do Ollama | Variável `OLLAMA_TIMEOUT` (segundos, padrão 1200); cliente HTTP próprio em `ollama/client.go` |
 | Timeouts do servidor | Leitura 30 s, escrita 300 s (longo para o Ollama), ocioso 60 s |
 | Ollama fora do ar | Criação e consulta de KPI **continuam funcionando**; a etapa em andamento falha de forma controlada → status `Falha Metas`/`Falha Requisitos` + retry por etapa após o cooldown |
 | CPU da máquina de dev | O Ollama pode saturar 100% da CPU em máquinas antigas — evite disparos em massa durante desenvolvimento |
