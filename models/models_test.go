@@ -210,3 +210,145 @@ func TestGeneratedRequirements_MarshalJSON_OmiteConjuntosVazios(t *testing.T) {
 		t.Errorf("requisitos_nao_funcionais não deveria ser omitido: %s", out)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// T003 — US1/US2: entidade Tarefa, DTOs e constantes da feature 006
+// (FR-001/FR-007/FR-011; contracts/kpi-tasks-api.md §3/§4)
+// ---------------------------------------------------------------------------
+
+// T003 — valores de contrato novos: status transitório e tipo da fila.
+func TestConstantes_Tarefa_Contrato006(t *testing.T) {
+	if StatusGerandoTarefas != "GERANDO_TAREFAS" {
+		t.Errorf("StatusGerandoTarefas = %q, esperado %q (FR-003)",
+			StatusGerandoTarefas, "GERANDO_TAREFAS")
+	}
+	if TrabalhoTipoTarefa != "TAREFA" {
+		t.Errorf("TrabalhoTipoTarefa = %q, esperado %q (FR-004)",
+			TrabalhoTipoTarefa, "TAREFA")
+	}
+	// O valor de status precisa caber em VARCHAR(20) (data-model §kpi).
+	if len(StatusGerandoTarefas) > 20 {
+		t.Errorf("StatusGerandoTarefas excede VARCHAR(20): %d chars",
+			len(StatusGerandoTarefas))
+	}
+	// O tipo precisa caber em VARCHAR(10) (data-model §trabalho_geracao).
+	if len(TrabalhoTipoTarefa) > 10 {
+		t.Errorf("TrabalhoTipoTarefa excede VARCHAR(10): %d chars",
+			len(TrabalhoTipoTarefa))
+	}
+}
+
+// T003 — ack de Gerar Tarefas com EXATAMENTE os 5 campos do contrato
+// (FR-001; contracts §3 — Constituição I: shape definido em models/).
+func TestGerarTarefasResponse_AckExatamenteCincoCampos(t *testing.T) {
+	ack := GerarTarefasResponse{
+		Success:    true,
+		Message:    "Geração de tarefas registrada com sucesso",
+		TrabalhoID: 17,
+		KPIID:      42,
+		Status:     StatusGerandoTarefas,
+	}
+
+	b, err := json.Marshal(ack)
+	if err != nil {
+		t.Fatalf("marshal falhou: %v", err)
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(b, &payload); err != nil {
+		t.Fatalf("unmarshal falhou: %v", err)
+	}
+
+	espiradas := []string{"kpi_id", "message", "status", "success", "trabalho_id"}
+	if len(payload) != len(espiradas) {
+		t.Fatalf("ack deveria ter exatamente %d campos, obteve %v",
+			len(espiradas), payload)
+	}
+	for _, campo := range espiradas {
+		if _, ok := payload[campo]; !ok {
+			t.Errorf("campo %q ausente no ack: %s", campo, b)
+		}
+	}
+	if payload["status"] != "GERANDO_TAREFAS" {
+		t.Errorf("status = %v, esperado GERANDO_TAREFAS", payload["status"])
+	}
+}
+
+// T003/T019 — item de `tarefas` com data_criacao em dd/mm/yyyy HH:mm
+// (Constituição VI) e os 4 campos do contrato (contracts §4).
+func TestTaskResponse_MarshalJSON_DataCriacaoPTBR(t *testing.T) {
+	sp := spCarrega(t)
+	tarefa := Tarefa{
+		ID:          3,
+		KPIID:       42,
+		Titulo:      "Análise e revisão do atual processo",
+		Descricao:   "Revisar o atual processo",
+		DataCriacao: time.Date(2026, 11, 25, 14, 30, 0, 0, sp),
+	}
+
+	b, err := json.Marshal(TaskResponse{
+		ID:          tarefa.ID,
+		Titulo:      tarefa.Titulo,
+		Descricao:   tarefa.Descricao,
+		DataCriacao: tarefa.DataCriacao,
+	})
+	if err != nil {
+		t.Fatalf("marshal falhou: %v", err)
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(b, &payload); err != nil {
+		t.Fatalf("unmarshal falhou: %v", err)
+	}
+	if got := payload["data_criacao"]; got != "25/11/2026 14:30" {
+		t.Errorf("data_criacao = %v, esperado %q (Constituição VI)",
+			got, "25/11/2026 14:30")
+	}
+	for _, campo := range []string{"id", "titulo", "descricao", "data_criacao"} {
+		if _, ok := payload[campo]; !ok {
+			t.Errorf("campo %q ausente no item de tarefa: %s", campo, b)
+		}
+	}
+	if len(payload) != 4 {
+		t.Errorf("item de tarefa deveria ter exatamente 4 campos, obteve %v", payload)
+	}
+}
+
+// T019 — FR-011: `tarefas` presente com itens quando há tarefas e OMITIDO
+// (omitempty) quando o KPI nunca gerou (contracts §4).
+func TestCompleteKPIResponse_Tarefas_OmitidoQuandoVazio(t *testing.T) {
+	base := func(tarefas []TaskResponse) map[string]interface{} {
+		b, err := json.Marshal(CompleteKPIResponse{
+			KPI:     &KPIResponse{ID: 10, Nome: "KPI", Status: StatusProcessado},
+			Metas:   []MetaResponse{},
+			Tarefas: tarefas,
+			Success: true,
+		})
+		if err != nil {
+			t.Fatalf("marshal falhou: %v", err)
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal(b, &payload); err != nil {
+			t.Fatalf("unmarshal falhou: %v", err)
+		}
+		return payload
+	}
+
+	comTarefas := base([]TaskResponse{{ID: 1, Titulo: "T", Descricao: "D"}})
+	if _, ok := comTarefas["tarefas"]; !ok {
+		t.Errorf("tarefas deveria estar presente com itens: %v", comTarefas)
+	}
+
+	for _, caso := range []struct {
+		nome    string
+		tarefas []TaskResponse
+	}{
+		{"nil", nil},
+		{"vazio", []TaskResponse{}},
+	} {
+		payload := base(caso.tarefas)
+		if _, ok := payload["tarefas"]; ok {
+			t.Errorf("tarefas deveria ser omitido (%s): %v", caso.nome, payload)
+		}
+	}
+}

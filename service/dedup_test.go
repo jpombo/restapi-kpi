@@ -126,3 +126,99 @@ func TestDedupRequisitos_MergeComExistentesPreservaAntigosEAgregaDistintos(t *te
 func strPtr(s string) *string {
 	return &s
 }
+
+// ---------------------------------------------------------------------------
+// T013 — US1: dedup por descrição das tarefas (FR-008; research R2;
+// data-model §5.5) — existentes do KPI + intra-resposta, primeira
+// ocorrência vence; identidade lógica = `descricao` (decisão 25/11/2026)
+// ---------------------------------------------------------------------------
+
+func tarefaFixture(id uint, descricao string) models.Tarefa {
+	return models.Tarefa{KPIID: 10, Titulo: "T" + descricao, Descricao: descricao}
+}
+
+func TestDedupTarefas_ExistentesDoKPISaoDescartadas(t *testing.T) {
+	existentes := []models.Tarefa{tarefaFixture(1, "Revisar o atual processo")}
+	novas := []models.Tarefa{
+		tarefaFixture(0, "Revisar o atual processo"), // já gravada → descartada
+		tarefaFixture(0, "Mapear as principais causas"),
+	}
+
+	mescladas := DedupTarefas(existentes, novas)
+
+	if len(mescladas) != 1 {
+		t.Fatalf("esperava 1 tarefa nova (a existente descartada), obteve %d: %+v",
+			len(mescladas), mescladas)
+	}
+	if mescladas[0].Descricao != "Mapear as principais causas" {
+		t.Errorf("tarefa preservada divergente: %+v", mescladas[0])
+	}
+}
+
+func TestDedupTarefas_IntraRespostaPrimeiraOcorrenciaVence(t *testing.T) {
+	novas := []models.Tarefa{
+		tarefaFixture(0, "Mapear causas"),
+		tarefaFixture(0, "Mapear causas"), // repetida na própria resposta
+		tarefaFixture(0, "Corrigir o processo"),
+	}
+
+	mescladas := DedupTarefas(nil, novas)
+
+	if len(mescladas) != 2 {
+		t.Fatalf("esperava 2 tarefas distintas, obteve %d: %+v", len(mescladas), mescladas)
+	}
+	if mescladas[0].Descricao != "Mapear causas" || mescladas[1].Descricao != "Corrigir o processo" {
+		t.Errorf("ordem/identidade divergente: %+v", mescladas)
+	}
+	// A primeira ocorrência é a preservada (não a última).
+	if mescladas[0].ID != 0 {
+		t.Errorf("primeira ocorrência deveria vencer, obteve %+v", mescladas[0])
+	}
+}
+
+func TestDedupTarefas_OrdemDeInsercaoPreservada(t *testing.T) {
+	existentes := []models.Tarefa{tarefaFixture(1, "Existente A")}
+	novas := []models.Tarefa{
+		tarefaFixture(0, "Nova B"),
+		tarefaFixture(0, "Existente A"), // duplicata da existente
+		tarefaFixture(0, "Nova C"),
+	}
+
+	// Semântica de FILTRO (T013): devolve apenas as novas que passam —
+	// as existentes são a base de comparação, não o resultado.
+	mescladas := DedupTarefas(existentes, novas)
+
+	esperado := []string{"Nova B", "Nova C"}
+	if len(mescladas) != len(esperado) {
+		t.Fatalf("esperava %d tarefas, obteve %d: %+v", len(esperado), len(mescladas), mescladas)
+	}
+	for i, desc := range esperado {
+		if mescladas[i].Descricao != desc {
+			t.Errorf("posição %d: esperado %q, obteve %q", i, desc, mescladas[i].Descricao)
+		}
+	}
+}
+
+func TestDedupTarefas_SemDuplicatasDevolveTudo(t *testing.T) {
+	novas := []models.Tarefa{
+		tarefaFixture(0, "Tarefa um"),
+		tarefaFixture(0, "Tarefa dois"),
+	}
+
+	mescladas := DedupTarefas(nil, novas)
+
+	if len(mescladas) != 2 {
+		t.Fatalf("sem duplicatas deveria manter as 2, obteve %d", len(mescladas))
+	}
+}
+
+func TestDedupTarefas_ListaVazia(t *testing.T) {
+	if got := DedupTarefas(nil, nil); len(got) != 0 {
+		t.Errorf("entrada vazia deveria devolver lista vazia, obteve %d", len(got))
+	}
+	// Resposta do modelo sem tarefas válidas: 0 linhas a persistir (a trava
+	// de "0 tarefas" é do serviço, não do dedup).
+	if got := DedupTarefas([]models.Tarefa{tarefaFixture(1, "X")}, nil); len(got) != 0 {
+		t.Errorf("sem novas deveria devolver 0 a inserir, obteve %d", len(got))
+	}
+}

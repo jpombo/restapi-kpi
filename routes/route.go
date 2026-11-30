@@ -22,6 +22,8 @@ func SetupRoutes(handler *handlers.KPIHandler) *mux.Router {
 	api.HandleFunc("/kpis", handler.GetAllKPIs).Methods("GET")
 	api.HandleFunc("/kpis/{id}", handler.GetKPI).Methods("GET")
 	api.HandleFunc("/kpis/{id}/generate-structure", handler.GerarEstrutura).Methods("POST")
+	// Feature 006 (FR-001): geração de tarefas — sem corpo, só o id da rota.
+	api.HandleFunc("/kpis/{id}/generate-tasks", handler.GerarTarefas).Methods("POST")
 
 	return router
 }

@@ -15,6 +15,21 @@
       "key": "kpiId",
       "value": "1",
       "type": "string"
+    },
+    {
+      "key": "kpiIdTarefas",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "kpiIdEmAndamento",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "kpiIdCooldown",
+      "value": "1",
+      "type": "string"
     }
   ],
   "item": [
@@ -173,19 +188,25 @@
               "    pm.expect(json).to.have.property('count');",
               "});"
 ,
-              "pm.test('itens expõem status por etapa; Falha * expõe erro_processamento (FR-010/FR-018)', () => {",
+              "pm.test('itens expõem status por etapa (inclui GERANDO_TAREFAS); Falha * garante erro_processamento (FR-010/FR-018)', () => {",
               "    const json = pm.response.json();",
               "    if (json.count > 0) {",
               "        json.data.forEach((k) => {",
               "            pm.expect(k).to.have.property('status');",
-              "            pm.expect(['CRIADO', 'Gerando Metas', 'Falha Metas', 'Gerando Requisitos', 'Falha Requisitos', 'PROCESSADO']).to.include(k.status);",
+              "            pm.expect(['CRIADO', 'Gerando Metas', 'Falha Metas', 'Gerando Requisitos', 'Falha Requisitos', 'GERANDO_TAREFAS', 'PROCESSADO']).to.include(k.status);",
               "            if (k.status.startsWith('Falha ')) {",
               "                pm.expect(k).to.have.property('erro_processamento');",
-              "            } else if (k.status === 'CRIADO' || k.status === 'PROCESSADO') {",
+              "            } else if (k.status === 'CRIADO') {",
               "                pm.expect(k).to.not.have.property('erro_processamento');",
               "            }",
+              "            // PROCESSADO/GERANDO_TAREFAS/Gerando *: ultimo_erro pode sobrar da",
+              "            // ultima falha (inclusive da etapa TAREFA — FR-010, feature 006)",
               "        });",
               "    }",
+              "})",
+              "pm.test('lista inalterada pela feature 006: nenhum item expõe tarefas (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    (json.data || []).forEach((k) => pm.expect(k).to.not.have.property('tarefas'));",
               "})"
 ,
               "pm.test('itens expõem objetivo (FR-018, cenário 4 da US3)', () => {",
@@ -212,7 +233,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "kpis", "{{kpiId}}"]
         },
-        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}. Asserts: metas SEM a chave 'ano' (FR-008), 'tipo_meta_realizado' restrito ao dominio META_PERCENTUAL|META_NUMERICA|META_LOGICA (FR-009) e 'categoria' dos requisitos nao funcionais na grafia do catalogo antigo (FR-011)."
+        "description": "Retorna o KPI completo com suas metas. Usa a variavel {{kpiId}}. Asserts: metas SEM a chave 'ano' (FR-008), 'tipo_meta_realizado' restrito ao dominio META_PERCENTUAL|META_NUMERICA|META_LOGICA (FR-009), 'categoria' dos requisitos nao funcionais na grafia do catalogo antigo (FR-011) e o campo aditivo 'tarefas' — presente com os 4 campos (id, titulo, descricao, data_criacao em dd/mm/yyyy HH:mm) quando o KPI gerou tarefas, omitido quando nunca gerou (FR-011; contracts/kpi-tasks-api.md §4)."
       },
       "event": [
         {
@@ -230,15 +251,17 @@
               "    pm.expect(json).to.have.property('metas');",
               "});"
 ,
-              "pm.test('kpi.status por etapa; erro_processamento garantido com Falha * (FR-015/FR-018)', () => {",
+              "pm.test('kpi.status por etapa (inclui GERANDO_TAREFAS); Falha * garante erro_processamento (FR-015/FR-018/FR-010)', () => {",
               "    const json = pm.response.json();",
               "    pm.expect(json.kpi).to.have.property('status');",
-              "    pm.expect(['CRIADO', 'Gerando Metas', 'Falha Metas', 'Gerando Requisitos', 'Falha Requisitos', 'PROCESSADO']).to.include(json.kpi.status);",
+              "    pm.expect(['CRIADO', 'Gerando Metas', 'Falha Metas', 'Gerando Requisitos', 'Falha Requisitos', 'GERANDO_TAREFAS', 'PROCESSADO']).to.include(json.kpi.status);",
               "    if (json.kpi.status.startsWith('Falha ')) {",
               "        pm.expect(json.kpi).to.have.property('erro_processamento');",
-              "    } else if (json.kpi.status === 'CRIADO' || json.kpi.status === 'PROCESSADO') {",
+              "    } else if (json.kpi.status === 'CRIADO') {",
               "        pm.expect(json.kpi).to.not.have.property('erro_processamento');",
               "    }",
+              "    // PROCESSADO/GERANDO_TAREFAS: erro_processamento presente quando a ultima",
+              "    // falha foi da etapa TAREFA (status volta a PROCESSADO — FR-010, feature 006)",
               "})",
               "pm.test('created_at em dd/mm/yyyy HH:mm (Constituição VI)', () => {",
               "    const json = pm.response.json();",
@@ -269,6 +292,23 @@
               "    const categorias = ['Seguranca', 'Desempenho', 'Confiabilidade', 'Usabilidade', 'Portabilidade', 'Manutenibilidade', 'Compatibilidade'];",
               "    const nfs = (json.requisitos_gerados && json.requisitos_gerados.requisitos_nao_funcionais) || [];",
               "    nfs.forEach(r => pm.expect(categorias).to.include(r.categoria));",
+              "});",
+              "pm.test('campo tarefas: shape do contrato ou omitido quando nunca gerou (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    if (json.tarefas === undefined) {",
+              "        // KPI nunca gerou tarefas — campo omitido por omitempty",
+              "        return;",
+              "    }",
+              "    pm.expect(Array.isArray(json.tarefas)).to.be.true;",
+              "    pm.expect(json.tarefas.length).to.be.above(0);",
+              "    json.tarefas.forEach((t) => {",
+              "        pm.expect(Object.keys(t).sort()).to.eql(['data_criacao', 'descricao', 'id', 'titulo']);",
+              "        pm.expect(t.data_criacao).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "        pm.expect(typeof t.titulo).to.eql('string');",
+              "        pm.expect(t.titulo.length).to.be.at.most(255);",
+              "        pm.expect(typeof t.descricao).to.eql('string');",
+              "        pm.expect(t.descricao.length).to.be.at.most(500);",
+              "    });",
               "});"
             ]
           }
@@ -769,6 +809,268 @@
               "    const json = pm.response.json();",
               "    pm.expect(json.success).to.be.false;",
               "    pm.expect(json.error).to.match(/^KPI não encontrado: 999999$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-tasks"]
+        },
+        "description": "Gerar Tarefas (feature 006; contracts/kpi-tasks-api.md §3): SEM corpo de requisicao — apenas o id na rota (Content-Type nao exigido); o Ollama NUNCA e chamado nesta requisicao (FR-004). Aceite em transacao unica: kpi.status = GERANDO_TAREFAS + trabalho tipo=TAREFA (origem=MANUAL), ack de 5 campos. Cenario feliz: KPI PROCESSADO com metas e SEM tarefas ainda — apos a etapa concluir, a rechamada vira 409 de trava (aceito neste assert como 409 tipado)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 ack exato de 5 campos ou 409 tipado (estado da colecao)', () => {",
+              "    if (pm.response.code !== 200) {",
+              "        const json = pm.response.json();",
+              "        pm.expect(pm.response.code).to.equal(409);",
+              "        pm.expect(json.success).to.be.false;",
+              "        pm.expect(json.error).to.match(/Tarefas já geradas para este KPI|Já há um processamento em andamento para este KPI|Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}|KPI possui problemas: nenhuma meta registrada para geração de tarefas/);",
+              "        pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "        return;",
+              "    }",
+              "    const json = pm.response.json();",
+              "    pm.expect(Object.keys(json).sort()).to.eql(['kpi_id', 'message', 'status', 'success', 'trabalho_id']);",
+              "    pm.expect(json.success).to.be.true;",
+              "    pm.expect(json.message).to.eql('Geração de tarefas registrada com sucesso');",
+              "    pm.expect(json.status).to.eql('GERANDO_TAREFAS');",
+              "    pm.expect(json.kpi_id).to.eql(Number(pm.environment.get('kpiId')));",
+              "    pm.expect(json.trabalho_id).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — id não numérico (400)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/abc/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "abc", "generate-tasks"]
+        },
+        "description": "Cenario de validacao: id da rota nao numerico → 400 \"ID inválido\" (contracts/kpi-tasks-api.md §3). Sem corpo."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 400 (ID inválido)', () => pm.response.to.have.status(400));",
+              "pm.test('Mensagem PT-BR no envelope de erro', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql(\"ID inválido\");",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — KPI inexistente (404)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/999999/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "999999", "generate-tasks"]
+        },
+        "description": "KPI inexistente → 404 \"KPI não encontrado: 999999\" — 1a pre-condicao da ordem do research R6 (sem nenhuma escrita)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 404 (KPI inexistente)', () => pm.response.to.have.status(404));",
+              "pm.test('Mensagem PT-BR no envelope', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.match(/^KPI não encontrado: 999999$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — sem metas (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiId}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiId}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: o proprio request \"Criar KPI\" desta colecao grava em {{kpiId}} um KPI novo — no momento desta execucao ele ainda nao tem metas (a etapa META leva minutos). Esperado 409 \"KPI possui problemas: nenhuma meta registrada para geração de tarefas\" — 2a pre-condicao da ordem R6; Ollama NUNCA acionado (SC-004)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 sem metas — Ollama nunca acionado (SC-004)', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql('KPI possui problemas: nenhuma meta registrada para geração de tarefas');",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — tarefas já geradas (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdTarefas}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdTarefas}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdTarefas}} o id de um KPI com tarefas ja persistidas (apos a etapa TAREFA concluir). Esperado 409 \"Tarefas já geradas para este KPI\" — trava unica derivada da persistencia (EXISTS em tarefa; SC-004), 3a pre-condicao da ordem R6."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 de trava — tarefas ja geradas', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql('Tarefas já geradas para este KPI');",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — processamento em andamento (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdEmAndamento}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdEmAndamento}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdEmAndamento}} o id de um KPI com janela aberta — status GERANDO_TAREFAS (chame Gerar Tarefas para esse KPI logo antes de rodar a colecao) ou claim ativo de outra geracao. Esperado 409 \"Já há um processamento em andamento para este KPI\" (4a pre-condicao da ordem R6)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 em andamento — GERANDO_TAREFAS/claim', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.eql('Já há um processamento em andamento para este KPI');",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Gerar Tarefas — cooldown da etapa (409)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdCooldown}}/generate-tasks",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdCooldown}}", "generate-tasks"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdCooldown}} o id de um KPI com etapa TAREFA em FALHA aguardando retentativa (gerou tarefas com OLLAMA_URL invalido). Esperado 409 \"Novo processamento disponível após dd/mm/aaaa HH:mm\" (5a pre-condicao da ordem R6). Nota: cooldown de META/REQUISITO NAO bloqueia este endpoint."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 de cooldown da etapa TAREFA', () => {",
+              "    pm.response.to.have.status(409);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.success).to.be.false;",
+              "    pm.expect(json.error).to.match(/^Novo processamento disponível após \\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "    pm.expect(json.timestamp).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Buscar KPI com tarefas por ID (campo presente)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/kpis/{{kpiIdTarefas}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "kpis", "{{kpiIdTarefas}}"]
+        },
+        "description": "PRE-CONDICAO: informe em {{kpiIdTarefas}} o id de um KPI com tarefas ja geradas. Valida o campo aditivo 'tarefas' PRESENTE (FR-011; contracts/kpi-tasks-api.md §4): array com a lista completa (sem paginação), cada item com exatamente id, titulo, descricao e data_criacao em dd/mm/yyyy HH:mm. O request \"Buscar KPI por ID\" valida o caso oposto (omitido — KPI nunca gerou)."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('campo tarefas presente com shape do contrato (FR-011)', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(json).to.have.property('tarefas');",
+              "    pm.expect(Array.isArray(json.tarefas)).to.be.true;",
+              "    pm.expect(json.tarefas.length).to.be.above(0);",
+              "    json.tarefas.forEach((t) => {",
+              "        pm.expect(Object.keys(t).sort()).to.eql(['data_criacao', 'descricao', 'id', 'titulo']);",
+              "        pm.expect(t.data_criacao).to.match(/^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}$/);",
+              "        pm.expect(typeof t.titulo).to.eql('string');",
+              "        pm.expect(t.titulo.length).to.be.at.most(255);",
+              "        pm.expect(typeof t.descricao).to.eql('string');",
+              "        pm.expect(t.descricao.length).to.be.at.most(500);",
+              "    });",
+              "});",
+              "pm.test('ordem de persistencia: id crescente (sem garantia alem da insercao)', () => {",
+              "    const json = pm.response.json();",
+              "    const ids = json.tarefas.map((t) => t.id);",
+              "    pm.expect(ids).to.eql([...ids].sort((a, b) => a - b));",
               "});"
             ]
           }

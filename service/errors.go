@@ -30,6 +30,19 @@ var ErrKPINaoEncontrado = errors.New("KPI não encontrado")
 // HTTP 400 no handler.
 var ErrMetasPendentes = errors.New("as metas do KPI ainda não foram geradas com sucesso")
 
+// ErrSemMetasParaTarefas: geração de tarefas acionada para KPI sem metas
+// (FR-002; research R6 passo 2) — HTTP 409; o Ollama nunca é acionado com
+// lista vazia.
+var ErrSemMetasParaTarefas = errors.New("KPI possui problemas: nenhuma meta registrada para geração de tarefas")
+
+// ErrTarefasJaGeradas: trava única derivada da persistência — ≥1 tarefa
+// gravada rejeita nova chamada (FR-009; research R3) — HTTP 409.
+var ErrTarefasJaGeradas = errors.New("Tarefas já geradas para este KPI")
+
+// ErrResetBloqueadoPorTarefas: resetMetas=true para KPI com tarefas —
+// tarefas são snapshot imutável (FR-012; contracts §5) — HTTP 409.
+var ErrResetBloqueadoPorTarefas = errors.New("Não é possível resetar metas: o KPI possui tarefas geradas")
+
 // cooldownError carrega o instante em que a nova tentativa fica elegível.
 type cooldownError struct {
 	ate time.Time

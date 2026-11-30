@@ -78,6 +78,7 @@ const (
 	StatusFalhaMetas        = "Falha Metas"
 	StatusGerandoRequisitos = "Gerando Requisitos"
 	StatusFalhaRequisitos   = "Falha Requisitos"
+	StatusGerandoTarefas    = "GERANDO_TAREFAS" // feature 006 (FR-003)
 	StatusProcessado        = "PROCESSADO"
 )
 
@@ -85,6 +86,7 @@ const (
 const (
 	TrabalhoTipoMeta         = "META"
 	TrabalhoTipoRequisito    = "REQUISITO"
+	TrabalhoTipoTarefa       = "TAREFA" // feature 006 (FR-004; research R4)
 	TrabalhoOrigemAutomatica = "AUTOMATICA"
 	TrabalhoOrigemManual     = "MANUAL"
 	TrabalhoPendente         = "PENDENTE"
@@ -218,6 +220,41 @@ type Meta struct {
 	Observacao          *string  `json:"observacao" db:"observacao"`
 }
 
+// Tarefa é o espelho Go da tabela `tarefa` (feature 006; data-model
+// §Tabela `tarefa`): sugestão persistida a partir das metas do KPI,
+// snapshot imutável (sem ciclo de vida) e lista plana por KPI — sem
+// vínculo individual com `meta` (FR-007).
+type Tarefa struct {
+	ID          uint      `db:"id"`
+	KPIID       uint      `db:"kpi_id"`
+	Titulo      string    `db:"titulo"`
+	Descricao   string    `db:"descricao"`
+	DataCriacao time.Time `db:"data_criacao"`
+}
+
+// TaskResponse é o item do campo `tarefas` de GET /api/v1/kpis/{id}
+// (FR-011; contracts/kpi-tasks-api.md §4) — 4 campos, sem paginação.
+type TaskResponse struct {
+	ID          uint      `json:"id"`
+	Titulo      string    `json:"titulo"`
+	Descricao   string    `json:"descricao"`
+	DataCriacao time.Time `json:"data_criacao"`
+}
+
+// MarshalJSON serializa data_criacao no padrão PT-BR dd/mm/yyyy HH:mm com
+// fuso America/Sao_Paulo (Constituição VI) — mesmo mecanismo de
+// KPIResponse; os demais campos seguem as tags originais (Constituição I).
+func (t TaskResponse) MarshalJSON() ([]byte, error) {
+	type Alias TaskResponse // evita recursão sobre o próprio MarshalJSON
+	return json.Marshal(&struct {
+		DataCriacao string `json:"data_criacao"`
+		Alias
+	}{
+		DataCriacao: FormatDataHoraPTBR(t.DataCriacao),
+		Alias:       Alias(t),
+	})
+}
+
 // MetasRequest é o payload da etapa de metas ao Ollama (FR-006; research
 // R7): instrução em PT-BR + objetivo (snapshot do trabalho) + inputs do
 // KPI, pedindo JSON no shape de `metas_sugeridas`.
@@ -300,6 +337,18 @@ type GerarEstruturaResponse struct {
 	Status     string `json:"status"`
 }
 
+// GerarTarefasResponse é o acknowledgement assíncrono do endpoint Gerar
+// Tarefas (FR-001; contracts/kpi-tasks-api.md §3) — os mesmos 5 campos do
+// ack de Gerar Estrutura, SEM `tipo`: exatamente success, message,
+// trabalho_id, kpi_id e status (Constituição I).
+type GerarTarefasResponse struct {
+	Success    bool   `json:"success"`
+	Message    string `json:"message"`
+	TrabalhoID uint   `json:"trabalho_id"`
+	KPIID      uint   `json:"kpi_id"`
+	Status     string `json:"status"`
+}
+
 // DTO para resposta da API (consultas — expõe objetivo, FR-018)
 type KPIResponse struct {
 	ID                uint           `json:"id"`
@@ -345,6 +394,9 @@ type CompleteKPIResponse struct {
 	KPI        *KPIResponse           `json:"kpi"`
 	Requisitos *GeneratedRequirements `json:"requisitos_gerados,omitempty"`
 	Metas      []MetaResponse         `json:"metas"`
-	Success    bool                   `json:"success"`
-	Message    string                 `json:"message,omitempty"`
+	// Tarefas é aditivo e omitido quando o KPI nunca gerou (FR-011;
+	// contracts/kpi-tasks-api.md §4) — lista completa, sem paginação.
+	Tarefas []TaskResponse `json:"tarefas,omitempty"`
+	Success bool           `json:"success"`
+	Message string         `json:"message,omitempty"`
 }

@@ -447,6 +447,11 @@ func (g *explodeGenerator) GenerateGoals(context.Context, string) (string, error
 	return "", errors.New("não deveria ser chamado")
 }
 
+func (g *explodeGenerator) GenerateTasks(context.Context, string) (string, error) {
+	g.t.Error("gerador de tarefas não deveria ser chamado durante a criação de KPI (FR-001)")
+	return "", errors.New("não deveria ser chamado")
+}
+
 func TestCreateKPI_NuncaInvocaGerador_RetornaStatusCriado(t *testing.T) {
 	db, mock := newMockDB(t)
 	svc := NewKPIService(db, &explodeGenerator{t: t})
@@ -1370,6 +1375,164 @@ func TestGerarEstrutura_DefesaValidacoesAntesDoBanco(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// T021 — US3: proteções contra regeneração/reprocessamento (FR-012;
+// contracts/kpi-tasks-api.md §5)
+// ---------------------------------------------------------------------------
+
+// resetMetas=true para KPI COM tarefas persistidas → 409 com o erro tipado
+// ANTES de claim e de qualquer transação: metas e tarefas ficam intactas e
+// nenhuma operação atualiza/apaga tarefa (imutabilidade — SC-008).
+func TestGerarEstrutura_ResetMetasComTarefas_409(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+	objetivo := "Novo objetivo revisado"
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusProcessado, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), true)
+	// NENHUM Begin/UPDATE/DELETE: a trava rejeita antes de tocar na
+	// transação — sqlmock estouraria com qualquer query não esperada.
+
+	_, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta", ResetMetas: true, Objetivo: &objetivo,
+	}, 10)
+	if !errors.Is(err, ErrResetBloqueadoPorTarefas) {
+		t.Fatalf("esperava ErrResetBloqueadoPorTarefas, obteve: %v", err)
+	}
+}
+
+// resetMetas=true para KPI SEM tarefas segue normalmente: a trava é a
+// existência de tarefa, não o ato de resetar em si.
+func TestGerarEstrutura_ResetMetasSemTarefas_SegueNormalmente(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+	objetivo := "Novo objetivo revisado"
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectExisteTarefa(mock, uint(10), false)
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE kpi SET objetivo = \\? WHERE id = \\?").
+		WithArgs("Novo objetivo revisado", uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT tipo_meta, periodicidade FROM trabalho_geracao").
+		WithArgs(uint(10), models.TrabalhoTipoMeta).
+		WillReturnRows(sqlmock.NewRows([]string{"tipo_meta", "periodicidade"}).
+			AddRow("MAIOR", "MENSAL"))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(
+			uint(10), models.TrabalhoTipoMeta, models.TrabalhoOrigemManual,
+			true, // reset=true
+			"Novo objetivo revisado",
+			"MAIOR", "MENSAL",
+			nil, nil,
+			models.TrabalhoPendente, uint(0), nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(9, 1))
+	mock.ExpectCommit()
+
+	ack, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta", ResetMetas: true, Objetivo: &objetivo,
+	}, 10)
+	if err != nil {
+		t.Fatalf("resetMetas sem tarefas deveria seguir: %v", err)
+	}
+	if ack.TrabalhoID != 9 {
+		t.Errorf("trabalho_id divergente: %d", ack.TrabalhoID)
+	}
+}
+
+// generate-structure DURANTE GERANDO_TAREFAS → 409 por STATUS, antes da
+// trava e do claim — cobre a janela com claim livre entre o aceite da
+// geração de tarefas e a retirada do trabalho pelo agente (FR-012).
+func TestGerarEstrutura_StatusGerandoTarefas_409(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusGerandoTarefas, 0, nil, nil))
+	// NENHUMA query além da carga do KPI: status rejeita antes da trava
+	// (`SELECT EXISTS`) e antes de claim/transação.
+
+	_, err := svc.GerarEstrutura(&models.GerarEstruturaRequest{
+		ID: 10, Tipo: "meta",
+	}, 10)
+	if !errors.Is(err, ErrKPIEmProcessamento) {
+		t.Fatalf("esperava ErrKPIEmProcessamento, obteve: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T020 — US2: consulta das tarefas do KPI (FR-011; contracts §4)
+// ---------------------------------------------------------------------------
+
+func tarefaRows() *sqlmock.Rows {
+	criacao := time.Date(2026, 11, 25, 14, 30, 0, 0, time.UTC)
+	return sqlmock.NewRows([]string{
+		"id", "kpi_id", "titulo", "descricao", "data_criacao",
+	}).
+		AddRow(1, 10, "Revisar processo", "Revisar o monitoramento atual", criacao).
+		AddRow(2, 10, "Mapear falhas", "Mapear os motivos de falha", criacao)
+}
+
+// A consulta devolve a lista completa em ordem de persistência, convertida
+// para o shape do campo `tarefas`.
+func TestGetTarefasByKPI_ConverteParaTaskResponse(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).WillReturnRows(tarefaRows())
+
+	tarefas, err := svc.GetTarefasByKPI(10)
+	if err != nil {
+		t.Fatalf("GetTarefasByKPI falhou: %v", err)
+	}
+	if len(tarefas) != 2 {
+		t.Fatalf("esperava 2 tarefas, obteve %d", len(tarefas))
+	}
+	if tarefas[0].ID != 1 || tarefas[0].Titulo != "Revisar processo" ||
+		tarefas[0].Descricao != "Revisar o monitoramento atual" ||
+		!tarefas[0].DataCriacao.Equal(time.Date(2026, 11, 25, 14, 30, 0, 0, time.UTC)) {
+		t.Errorf("tarefa 1 divergente: %+v", tarefas[0])
+	}
+	if tarefas[1].ID != 2 || tarefas[1].Titulo != "Mapear falhas" {
+		t.Errorf("ordem de inserção não preservada: %+v", tarefas[1])
+	}
+}
+
+// KPI que nunca gerou: nil — o campo `tarefas` fica omitido (omitempty).
+func TestGetTarefasByKPI_NuncaGerou_RetornaNil(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "kpi_id", "titulo", "descricao", "data_criacao",
+		}))
+
+	tarefas, err := svc.GetTarefasByKPI(10)
+	if err != nil {
+		t.Fatalf("GetTarefasByKPI falhou: %v", err)
+	}
+	if tarefas != nil {
+		t.Errorf("esperava nil sem tarefas, obteve %+v", tarefas)
+	}
+}
+
+// Falha de driver é propagada (RN-14 — o handler responde 500, nunca 200
+// incompleto).
+func TestGetTarefasByKPI_FalhaDriver_PropagaErro(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).
+		WillReturnError(errors.New("banco indisponível"))
+
+	if _, err := svc.GetTarefasByKPI(10); err == nil {
+		t.Fatal("esperava erro de driver propagado")
+	}
+}
+
+// ---------------------------------------------------------------------------
 // T006 — US1: domínios textuais em requisito_kpi (FR-003/FR-004/FR-005;
 // cenários 2–4 da US1; research R2/R3/R7)
 // ---------------------------------------------------------------------------
@@ -1608,5 +1771,501 @@ func TestConverterRequisitos_NaoPreencheStatusNemCriadoPor(t *testing.T) {
 	mock.ExpectRollback()
 	if err := tx.Rollback(); err != nil {
 		t.Fatalf("rollback falhou: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T008 — US1: Gerar Tarefas — ordem das pré-condições do research R6
+// (FR-002/FR-009/FR-013; contracts/kpi-tasks-api.md §3)
+// ---------------------------------------------------------------------------
+
+// expectExisteTarefa enfileira a trava derivada da persistência (R3).
+func expectExisteTarefa(mock sqlmock.Sqlmock, kpiID uint, existe bool) {
+	valor := 0
+	if existe {
+		valor = 1
+	}
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(kpiID).
+		WillReturnRows(sqlmock.NewRows([]string{"existe"}).AddRow(valor))
+}
+
+// expectCooldownTarefa enfileira a leitura da última etapa TAREFA para a
+// barreira de cooldown (só o cooldown da PRÓPRIA etapa gera 409 — §5).
+func expectCooldownTarefa(mock sqlmock.Sqlmock, kpiID uint, linhas *sqlmock.Rows) {
+	mock.ExpectQuery("FROM trabalho_geracao").WithArgs(kpiID, models.TrabalhoTipoTarefa).
+		WillReturnRows(linhas)
+}
+
+func TestGerarTarefas_KPInexistente_404(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnError(sql.ErrNoRows)
+
+	_, err := svc.GerarTarefas(10)
+	if !errors.Is(err, ErrKPINaoEncontrado) {
+		t.Fatalf("esperava ErrKPINaoEncontrado, obteve: %v", err)
+	}
+}
+
+// R6 passo 2: estados sem metas bloqueiam ANTES de qualquer outra checagem
+// (nenhum SELECT de tarefa, nenhuma transação, nenhum chamada ao Ollama).
+func TestGerarTarefas_SemMetas_409(t *testing.T) {
+	casos := []string{
+		models.StatusCriado,
+		models.StatusGerandoMetas,
+		models.StatusFalhaMetas,
+	}
+	for _, status := range casos {
+		t.Run(status, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			gen := newFakeGenerator("", errors.New("gerador não usado"))
+			svc := NewKPIService(db, gen)
+
+			mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+				WillReturnRows(kpiIndicadorRowsStatus(10, status, 0, nil, nil))
+
+			_, err := svc.GerarTarefas(10)
+			if !errors.Is(err, ErrSemMetasParaTarefas) {
+				t.Fatalf("esperava ErrSemMetasParaTarefas, obteve: %v", err)
+			}
+			// FR-002/SC-004: o Ollama NUNCA é acionado com lista vazia.
+			if gen.tasksCalls()+gen.reqsCalls()+gen.goalsCalls() != 0 {
+				t.Error("gerador não deveria ser chamado sem metas")
+			}
+			// ExpectationsWereMet: nenhuma query além da carga do KPI.
+		})
+	}
+}
+
+// R6 passo 3: trava derivada da persistência (≥1 tarefa) → 409 antes do
+// claim e da transação.
+func TestGerarTarefas_TravaAtiva_409(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusProcessado, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), true)
+
+	_, err := svc.GerarTarefas(10)
+	if !errors.Is(err, ErrTarefasJaGeradas) {
+		t.Fatalf("esperava ErrTarefasJaGeradas, obteve: %v", err)
+	}
+	// Nenhum Begin: a trava rejeita antes de tocar na transação.
+}
+
+// R6 passo 4: status GERANDO_TAREFAS (janela entre o aceite e a retirada do
+// trabalho pelo agente) → 409 por status, sem depender do claim.
+func TestGerarTarefas_StatusGerandoTarefas_409(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusGerandoTarefas, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), false)
+
+	_, err := svc.GerarTarefas(10)
+	if !errors.Is(err, ErrKPIEmProcessamento) {
+		t.Fatalf("esperava ErrKPIEmProcessamento, obteve: %v", err)
+	}
+}
+
+// R6 passo 4: claim ocupado por outra geração (agente ou chamada) → 409.
+func TestGerarTarefas_ClaimAtivo_409(t *testing.T) {
+	if !TryClaim(10) {
+		t.Fatal("setup: claim deveria estar livre")
+	}
+	defer Release(10)
+
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusProcessado, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), false)
+
+	_, err := svc.GerarTarefas(10)
+	if !errors.Is(err, ErrKPIEmProcessamento) {
+		t.Fatalf("esperava ErrKPIEmProcessamento, obteve: %v", err)
+	}
+}
+
+// R6 passo 5: cooldown da etapa TAREFA (trabalho TAREFA em FALHA aguardando
+// retentativa) → 409 com a hora elegível.
+func TestGerarTarefas_CooldownDaEtapaTarefa_409(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	ultima := time.Now().Add(-time.Minute)
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusProcessado, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), false)
+	expectCooldownTarefa(mock, uint(10),
+		sqlmock.NewRows([]string{"status", "tentativas_falha", "data_ultima_tentativa"}).
+			AddRow(models.TrabalhoFalha, 1, ultima))
+
+	_, err := svc.GerarTarefas(10)
+	if !errors.Is(err, ErrCooldownAtivo) {
+		t.Fatalf("esperava ErrCooldownAtivo, obteve: %v", err)
+	}
+}
+
+// §5: cooldown de META/REQUISITO NÃO gera 409 neste endpoint — apenas a
+// própria etapa TAREFA bloqueia (KPI em Falha Requisitos segue liberado).
+func TestGerarTarefas_CooldownDeOutraEtapa_NaoBloqueia(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusFalhaRequisitos, 3, nil, nil))
+	expectExisteTarefa(mock, uint(10), false)
+	// Nenhuma etapa TAREFA ainda → barreira de cooldown não engata.
+	expectCooldownTarefa(mock, uint(10), sqlmock.NewRows(
+		[]string{"status", "tentativas_falha", "data_ultima_tentativa"}))
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE kpi SET status = \\? WHERE id = \\?").
+		WithArgs(models.StatusGerandoTarefas, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WillReturnResult(sqlmock.NewResult(21, 1))
+	mock.ExpectCommit()
+
+	ack, err := svc.GerarTarefas(10)
+	if err != nil {
+		t.Fatalf("cooldown de outra etapa não deveria bloquear: %v", err)
+	}
+	if ack.Status != models.StatusGerandoTarefas || ack.TrabalhoID != 21 {
+		t.Errorf("ack divergente: %+v", ack)
+	}
+}
+
+// Sucesso: transação única (status GERANDO_TAREFAS + enfileiramento TAREFA),
+// ack de exatamente 5 campos e NENHUMA chamada ao Ollama (FR-004).
+func TestGerarTarefas_Sucesso_EnfileiraTarefaSemChamarOllama(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("não deveria ser usado", errors.New("gerador não usado"))
+	svc := NewKPIService(db, gen)
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusProcessado, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), false)
+	expectCooldownTarefa(mock, uint(10), sqlmock.NewRows(
+		[]string{"status", "tentativas_falha", "data_ultima_tentativa"}))
+	mock.ExpectBegin()
+	// FR-003: o aceite projeta GERANDO_TAREFAS na MESMA transação do enqueue.
+	mock.ExpectExec("UPDATE kpi SET status = \\? WHERE id = \\?").
+		WithArgs(models.StatusGerandoTarefas, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WithArgs(
+			uint(10), models.TrabalhoTipoTarefa, models.TrabalhoOrigemManual,
+			false,
+			nil, nil, nil, nil, nil, // sem snapshot: tarefa lê metas do banco
+			models.TrabalhoPendente, uint(0), nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(17, 1))
+	mock.ExpectCommit()
+
+	ack, err := svc.GerarTarefas(10)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve: %v", err)
+	}
+	if !ack.Success || ack.TrabalhoID != 17 || ack.KPIID != 10 ||
+		ack.Status != models.StatusGerandoTarefas ||
+		ack.Message != "Geração de tarefas registrada com sucesso" {
+		t.Errorf("ack divergente: %+v", ack)
+	}
+	if gen.tasksCalls()+gen.reqsCalls()+gen.goalsCalls() != 0 {
+		t.Errorf("endpoint só enfileira — gerador chamado %d vezes", gen.tasksCalls())
+	}
+}
+
+// Falha no INSERT: rollback total e erro propagado (Constituição V) —
+// nenhum commit parcial.
+func TestGerarTarefas_FalhaInsert_Rollback(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").
+		WillReturnRows(kpiIndicadorRowsStatus(10, models.StatusProcessado, 0, nil, nil))
+	expectExisteTarefa(mock, uint(10), false)
+	expectCooldownTarefa(mock, uint(10), sqlmock.NewRows(
+		[]string{"status", "tentativas_falha", "data_ultima_tentativa"}))
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE kpi SET status = \\? WHERE id = \\?").
+		WithArgs(models.StatusGerandoTarefas, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO trabalho_geracao").
+		WillReturnError(errors.New("banco em manutenção"))
+	mock.ExpectRollback()
+
+	_, err := svc.GerarTarefas(10)
+	if err == nil {
+		t.Fatal("esperava erro de persistência propagado")
+	}
+	if !strings.Contains(err.Error(), "erro ao enfileirar") {
+		t.Errorf("mensagem de erro inesperada: %v", err)
+	}
+	// ExpectationsWereMet valida o Rollback (sem commit).
+}
+
+// ---------------------------------------------------------------------------
+// T009 — US1: execução da etapa TAREFA — prompt, parse estrito, dedup e
+// transições (FR-003/FR-005/FR-006/FR-008/FR-010; contracts §6)
+// ---------------------------------------------------------------------------
+
+// tarefasJSON é uma resposta válida do Ollama para a etapa de tarefas
+// (shape exigido por FR-005/contracts §6).
+const tarefasJSON = `{"tarefas":[{"titulo":"Revisar processo","descricao":"Revisar o atual processo de falhas"},{"titulo":"Mapear causas","descricao":"Mapear as principais causas de falha"}]}`
+
+// metasPromptRows monta o resultset de ListarMetasPorKPI com 1 meta — base
+// do prompt em lista numerada (FR-005).
+func metasPromptRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{
+		"id", "kpi_id", "periodo_referencia", "valor_meta_numerica",
+		"valor_meta_percentual", "valor_meta_min", "valor_meta_max",
+		"tipo_meta_realizado", "observacao",
+	}).AddRow(1, uint(10), "2026-01", nil, nil, nil, nil,
+		"META_NUMERICA", "Reduzir falhas")
+}
+
+// expectFalhaEtapaTarefa espelha a falha da etapa TAREFA com motivo livre
+// (AnyArg): os testes de parse validam o prefixo PT-BR via erro retornado.
+func expectFalhaEtapaTarefa(mock sqlmock.Sqlmock, trabalhoID, kpiID uint) {
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \?, tentativas_falha = tentativas_falha \+ 1, ultimo_erro = \?, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.TrabalhoFalha, sqlmock.AnyArg(), trabalhoID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	// FR-010: em falha o KPI volta para PROCESSADO (não "Falha Tarefas").
+	mock.ExpectExec(`UPDATE kpi SET status = \?, ultimo_erro = \?, tentativas_falha = tentativas_falha \+ 1 WHERE id = \?`).
+		WithArgs(models.StatusProcessado, sqlmock.AnyArg(), kpiID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+}
+
+// Fluxo feliz: prompt em lista numerada → parse → dedup → persistência e
+// conclusão PROCESSADO + CONCLUIDO na MESMA transação (SC-009), com a
+// projeção GERANDO_TAREFAS no início (FR-003).
+func TestExecutarEtapa_Tarefa_PromptNumeradoPersisteEConclui(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("", nil)
+	gen.tasksResponse = tarefasJSON
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 5, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+		Status: models.TrabalhoPendente, Reset: false,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	// FR-003: início da etapa projeta GERANDO_TAREFAS (T015).
+	expectIniciarEtapa(mock, 5, 10, models.StatusGerandoTarefas)
+	mock.ExpectQuery("FROM meta").WithArgs(uint(10)).WillReturnRows(metasPromptRows())
+
+	// Conclusão: dedup na MESMA transação do CONCLUIDO + PROCESSADO.
+	mock.ExpectBegin()
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "kpi_id", "titulo", "descricao", "data_criacao",
+		}))
+	mock.ExpectExec("INSERT INTO tarefa").
+		WithArgs(uint(10), "Revisar processo", "Revisar o atual processo de falhas").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO tarefa").
+		WithArgs(uint(10), "Mapear causas", "Mapear as principais causas de falha").
+		WillReturnResult(sqlmock.NewResult(2, 1))
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoConcluido, uint(5)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, tentativas_falha = 0, ultimo_erro = NULL, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.StatusProcessado, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err != nil {
+		t.Fatalf("esperava sucesso na etapa de tarefas, obteve: %v", err)
+	}
+
+	// FR-005: lista numerada com título em negrito + cláusula de JSON.
+	if !strings.Contains(gen.lastTasksPrompt, "1. **2026-01**: Reduzir falhas") {
+		t.Errorf("prompt sem a lista numerada no estilo definido: %q", gen.lastTasksPrompt)
+	}
+	if !strings.Contains(gen.lastTasksPrompt, `{"tarefas"`) {
+		t.Errorf("prompt sem a cláusula de saída JSON: %q", gen.lastTasksPrompt)
+	}
+	if gen.tasksCalls() != 1 {
+		t.Errorf("esperava exatamente 1 chamada ao Ollama, obteve %d", gen.tasksCalls())
+	}
+}
+
+// FR-006/contracts §6: qualquer desvio do JSON estrito = falha da etapa com
+// ZERO tarefas parciais persistidas (nada de INSERT entre o parse e o fim).
+func TestExecutarEtapa_Tarefa_RespostaForaDoContrato_FalhaSemPersistir(t *testing.T) {
+	casos := []struct {
+		nome     string
+		resposta string
+	}{
+		{"texto sem JSON", "gerador respondeu prosa livre"},
+		{"sem a chave tarefas", `{"outras_chaves":[]}`},
+		{"descricao ausente", `{"tarefas":[{"titulo":"Só o título"}]}`},
+		{"titulo ausente", `{"tarefas":[{"descricao":"Só a descrição"}]}`},
+		{"titulo excede 255", `{"tarefas":[{"titulo":"` + strings.Repeat("a", 256) + `","descricao":"D"}]}`},
+		{"descricao excede 500", `{"tarefas":[{"titulo":"T","descricao":"` + strings.Repeat("b", 501) + `"}]}`},
+		{"tipo errado no campo", `{"tarefas":[{"titulo":123,"descricao":"D"}]}`},
+	}
+	for _, tc := range casos {
+		t.Run(tc.nome, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			gen := newFakeGenerator("", nil)
+			gen.tasksResponse = tc.resposta
+			svc := NewKPIService(db, gen)
+
+			trabalho := &models.TrabalhoGeracao{
+				ID: 6, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+				Status: models.TrabalhoPendente, Reset: false,
+			}
+
+			mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+			expectIniciarEtapa(mock, 6, 10, models.StatusGerandoTarefas)
+			mock.ExpectQuery("FROM meta").WithArgs(uint(10)).WillReturnRows(metasPromptRows())
+			// Direto para o espelho de falha: NENHUM SELECT/INSERT de tarefa.
+			expectFalhaEtapaTarefa(mock, 6, 10)
+
+			err := svc.ExecutarEtapa(context.Background(), trabalho)
+			if err == nil {
+				t.Fatal("esperava falha da etapa para resposta fora do contrato")
+			}
+			if !strings.Contains(err.Error(), "Falha ao gerar tarefas") {
+				t.Errorf("erro deveria citar o motivo PT-BR da etapa, obteve: %v", err)
+			}
+		})
+	}
+}
+
+// contracts §6: resposta final com 0 tarefas válidas CONCLUI sem travar —
+// trabalho CONCLUIDO, KPI PROCESSADO e nenhum INSERT de tarefa.
+func TestExecutarEtapa_Tarefa_RespostaVazia_ConcluiSemTravar(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator("", nil)
+	gen.tasksResponse = `{"tarefas":[]}`
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 7, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+		Status: models.TrabalhoPendente, Reset: false,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectIniciarEtapa(mock, 7, 10, models.StatusGerandoTarefas)
+	mock.ExpectQuery("FROM meta").WithArgs(uint(10)).WillReturnRows(metasPromptRows())
+	mock.ExpectBegin()
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "kpi_id", "titulo", "descricao", "data_criacao",
+		}))
+	// NENHUM ExpectExec de INSERT INTO tarefa: um INSERT estouraria como
+	// chamada inesperada e desalinhas o UPDATE do CONCLUIDO.
+	mock.ExpectExec(`UPDATE trabalho_geracao SET status = \? WHERE id = \?`).
+		WithArgs(models.TrabalhoConcluido, uint(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE kpi SET status = \?, tentativas_falha = 0, ultimo_erro = NULL, data_ultima_tentativa = NOW\(\) WHERE id = \?`).
+		WithArgs(models.StatusProcessado, uint(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ExecutarEtapa(context.Background(), trabalho); err != nil {
+		t.Fatalf("resposta com 0 tarefas deveria concluir sem erro: %v", err)
+	}
+}
+
+// FR-002 na execução (defesa em profundidade): KPI sem metas NÃO aciona o
+// Ollama — falha da etapa com motivo PT-BR.
+func TestExecutarEtapa_Tarefa_SemMetas_NaoChamaOllama(t *testing.T) {
+	db, mock := newMockDB(t)
+	gen := newFakeGenerator(tarefasJSON, nil)
+	svc := NewKPIService(db, gen)
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 8, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+		Status: models.TrabalhoPendente, Reset: false,
+	}
+
+	mock.ExpectQuery("k.id, k.indicador_id, k.nome").WillReturnRows(kpiWithIndicadorRows())
+	expectIniciarEtapa(mock, 8, 10, models.StatusGerandoTarefas)
+	mock.ExpectQuery("FROM meta").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "kpi_id", "periodo_referencia", "valor_meta_numerica",
+			"valor_meta_percentual", "valor_meta_min", "valor_meta_max",
+			"tipo_meta_realizado", "observacao",
+		}))
+	expectFalhaEtapaTarefa(mock, 8, 10)
+
+	err := svc.ExecutarEtapa(context.Background(), trabalho)
+	if err == nil {
+		t.Fatal("esperava falha da etapa sem metas")
+	}
+	if !strings.Contains(err.Error(), "nenhuma meta registrada") {
+		t.Errorf("erro deveria citar a falta de metas, obteve: %v", err)
+	}
+	if gen.tasksCalls() != 0 {
+		t.Errorf("Ollama não pode ser acionado sem metas (FR-002), obteve %d chamadas",
+			gen.tasksCalls())
+	}
+}
+
+// FR-008/R2 camada 1: existentes do KPI + intra-resposta são descartados —
+// apenas as distintas chegam ao INSERT (primeira ocorrência vence).
+func TestPersistirTarefas_DedupExistenteEIntraResposta(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, newFakeGenerator("", errors.New("gerador não usado")))
+
+	mock.ExpectBegin()
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		t.Fatalf("begin falhou: %v", err)
+	}
+
+	mock.ExpectQuery("FROM tarefa").WithArgs(uint(10)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "kpi_id", "titulo", "descricao", "data_criacao",
+		}).AddRow(1, 10, "Existente", "Já existe no banco", time.Now()))
+	// Só a nova distinta é inserida — 1 INSERT esperado.
+	mock.ExpectExec("INSERT INTO tarefa").
+		WithArgs(uint(10), "Nova", "Descrição nova ainda não gravada").
+		WillReturnResult(sqlmock.NewResult(2, 1))
+
+	novas := []models.Tarefa{
+		{KPIID: 10, Titulo: "Duplicada", Descricao: "Já existe no banco"}, // existente
+		{KPIID: 10, Titulo: "Nova", Descricao: "Descrição nova ainda não gravada"},
+		{KPIID: 10, Titulo: "Repetida", Descricao: "Descrição nova ainda não gravada"}, // intra
+	}
+	if err := svc.persistirTarefas(tx, 10, novas); err != nil {
+		t.Fatalf("persistirTarefas falhou: %v", err)
+	}
+
+	mock.ExpectRollback()
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("rollback falhou: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T015 — US1: IniciarEtapa projeta GERANDO_TAREFAS para a etapa TAREFA
+// (FR-003; data-model §2)
+// ---------------------------------------------------------------------------
+
+func TestEtapa_IniciarProjetaGerandoTarefas(t *testing.T) {
+	db, mock := newMockDB(t)
+	svc := NewKPIService(db, &explodeGenerator{t: t})
+
+	trabalho := &models.TrabalhoGeracao{
+		ID: 5, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+		Status: models.TrabalhoPendente,
+	}
+	expectIniciarEtapa(mock, 5, 10, models.StatusGerandoTarefas)
+
+	if err := svc.IniciarEtapa(trabalho); err != nil {
+		t.Fatalf("esperava sucesso, obteve: %v", err)
 	}
 }

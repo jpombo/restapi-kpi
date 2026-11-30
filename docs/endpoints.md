@@ -1,6 +1,6 @@
 # Referência de endpoints
 
-> Projeto **PoC de estudo** — data: 18/11/2026. Fonte autoritativa em
+> Projeto **PoC de estudo** — data: 30/11/2026. Fonte autoritativa em
 > conflitos: o código (`routes/route.go` + `handlers/`); esta referência e a
 > coleção de validação derivam dele.
 
@@ -21,6 +21,7 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 | 3 | GET | `/kpis` | Listar KPIs ativos |
 | 4 | GET | `/kpis/{id}` | Buscar KPI por ID |
 | 5 | POST | `/kpis/{id}/generate-structure` | Gerar Estrutura (enfileiramento assíncrono) |
+| 6 | POST | `/kpis/{id}/generate-tasks` | Gerar Tarefas (enfileiramento assíncrono) |
 
 ---
 
@@ -117,8 +118,12 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 
 > Cada item inclui `objetivo` (FR-018) e `status` por etapa (`CRIADO` \|
 > `Gerando Metas` \| `Falha Metas` \| `Gerando Requisitos` \|
-> `Falha Requisitos` \| `PROCESSADO`) e `erro_processamento` (presente
-> **apenas** quando `status = "Falha *"` — `omitempty`; FR-010, FR-018).
+> `Falha Requisitos` \| `GERANDO_TAREFAS` \| `PROCESSADO`) e
+> `erro_processamento` (presente **sempre que houver** `ultimo_erro` —
+> `omitempty`; FR-010/FR-018: nos status `Falha *` **e** também em
+> `PROCESSADO`/`GERANDO_TAREFAS` após falha da etapa `TAREFA`, que devolve
+> o KPI a `PROCESSADO` — feature 006). A **lista** não inclui metas,
+> requisitos nem tarefas (shape `KPIResponse`).
 
 **Resultado vazio** (nenhum KPI ativo):
 
@@ -163,6 +168,11 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
         "complexidade_estimada": "BAIXA" }
     ]
   },
+  "tarefas": [
+    { "id": 3, "titulo": "Análise e revisão do atual processo",
+      "descricao": "Revisar o atual processo de monitoramento...",
+      "data_criacao": "25/11/2026 14:30" }
+  ],
   "success": true
 }
 ```
@@ -172,13 +182,15 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 | **200 OK** | KPI encontrado (com lista de metas) |
 | **400 Bad Request** | `id` não numérico (`"ID inválido"`) |
 | **404 Not Found** | KPI inexistente (`"KPI não encontrado: ..."` — apenas `sql.ErrNoRows`) |
-| **500 Internal Server Error** | falha de leitura/driver/timeout ao buscar o KPI (`"Erro ao buscar KPI: ..."`) — indisponibilidade do banco **não** vira 404 |
+| **500 Internal Server Error** | falha de leitura/driver/timeout ao buscar o KPI (`"Erro ao buscar KPI: ..."`) ou nas listas dependentes (`"Erro ao buscar requisitos: ..."`, `"Erro ao buscar tarefas: ..."`) — indisponibilidade do banco **não** vira 404 |
 
 > `kpi.objetivo` sempre presente (FR-018) — é a base que orquestrou as
 > gerações; `kpi.status` reflete a etapa (`Gerando Metas`/`Falha Metas`/
-> `Gerando Requisitos`/`Falha Requisitos`/`CRIADO`/`PROCESSADO` — SC-009)
-> e `erro_processamento` expõe o motivo em PT-BR da última falha quando
-> `status = "Falha *"` (FR-018), omitido nos demais estados.
+> `Gerando Requisitos`/`Falha Requisitos`/`GERANDO_TAREFAS`/`CRIADO`/
+> `PROCESSADO` — SC-009) e `erro_processamento` expõe o motivo em PT-BR da
+> última falha **sempre que houver** `ultimo_erro` (`omitempty`; FR-010/FR-018:
+> nos status `Falha *` **e** também em `PROCESSADO` após falha da etapa
+> `TAREFA` — feature 006), omitido nos demais casos.
 >
 > `requisitos_gerados` (SC-009): presente por ID sempre que houver conjunto
 > vigente no banco (`PROCESSADO` garante a presença; `CRIADO`, nunca
@@ -191,6 +203,13 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 > data de criação do KPI (fuso SP — FR-008a/SC-013): o ano do período é
 > realinhado na geração; **não há campo `ano`** no payload (FR-006/FR-008) —
 > nunca um KPI criado em 2026 com metas de 2023.
+>
+> `tarefas` (FR-011; contracts/kpi-tasks-api.md §4) — campo **aditivo** na
+> consulta por ID: presente com a lista completa (sem paginação) em ordem de
+> persistência (`id` crescente) sempre que o KPI gerou tarefas; **omitido**
+> (`omitempty`) enquanto o KPI nunca gerou. Cada item tem exatamente os 4
+> campos `id`, `titulo`, `descricao` e `data_criacao` (`dd/mm/aaaa HH:mm`).
+> A **lista** (`GET /kpis`) permanece inalterada, sem tarefas.
 
 ---
 
@@ -232,7 +251,7 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 | **200 OK** | Acknowledgement: `{ "success": true, "message": "Trabalho de geração registrado com sucesso", "trabalho_id": N, "kpi_id": N, "tipo": "requisito", "status": "PENDENTE" }` — exatamente os 6 campos (SC-011); o corpo com metas/requisitos gerados **não** retorna aqui |
 | **400 Bad Request** | validações de entrada **antes de qualquer enqueue** (mensagens PT-BR): campo fora do escopo do `tipo` (`"campo 'X' não se aplica a tipo=..."`), `resetMetas=true` sem `objetivo` (`"informe o objetivo: obrigatório quando resetMetas=true"`), `resetRequisitos=true` sem quantidades (`"informe ao menos uma quantidade: tecnico ou naotecnico obrigatórios quando resetRequisitos=true"`), `tipo` ausente/inválido, `id` ausente/divergente/não numérico (`"ID inválido"`), e etapa de metas em aberto para `tipo=requisito` (`"as metas do KPI ainda não foram geradas com sucesso"` — FR-009) |
 | **404 Not Found** | KPI inexistente (`"KPI não encontrado: <id>"` — research R15; o endpoint legado respondia 304 sem corpo) |
-| **409 Conflict** | claim ativo (`"Já há um processamento em andamento para este KPI"` — FR-017) ou cooldown da etapa em `Falha *` (`"Novo processamento disponível após <dd/mm/yyyy HH:mm>"` — FR-013) |
+| **409 Conflict** | claim ativo (`"Já há um processamento em andamento para este KPI"` — FR-017), KPI em `GERANDO_TAREFAS` (mesma mensagem — janela entre o aceite e a retirada do trabalho pelo agente, FR-012), `resetMetas=true` para KPI com tarefas geradas (`"Não é possível resetar metas: o KPI possui tarefas geradas"` — FR-012) ou cooldown da etapa em `Falha *` (`"Novo processamento disponível após <dd/mm/yyyy HH:mm>"` — FR-013) |
 | **500 Internal Server Error** | falha de transação/persistência (envelope padrão); rollback: nenhum trabalho é gravado |
 
 > **Efeitos no servidor** (research R17): com `objetivo` informado
@@ -250,13 +269,69 @@ formato `dd/mm/aaaa HH:mm` com fuso `America/Sao_Paulo` (Constituição VI).
 
 ---
 
+## 6. POST /kpis/{id}/generate-tasks — Gerar Tarefas
+
+- **Fronteiras**: entrada → persistência (enfileiramento) → retorno.
+  **Sem corpo de requisição** — apenas o `id` na rota (`Content-Type` não é
+  exigido). Nesta requisição o Ollama **nunca** é chamado (FR-004): em
+  transação única o serviço valida as pré-condições, grava
+  `kpi.status = "GERANDO_TAREFAS"` e enfileira o trabalho `tipo = TAREFA`
+  (`origem = MANUAL`); após o Commit o agente é notificado (best-effort; a
+  varredura de 60 s cobre a eventual perda do aviso).
+- **Processamento**: o agente em segundo plano monta o prompt com a lista de
+  metas do KPI, chama o Ollama exigindo JSON
+  `{"tarefas":[{"titulo":"...","descricao":"..."}]}`, valida o parse,
+  aplica o anti-duplicidade **por descrição** e persiste a tabela `tarefa`
+  em **transação única** (todas ou nenhuma linha).
+
+**200 OK** — acknowledgement (mesmo shape do Gerar Estrutura, **sem**
+`tipo`):
+
+```json
+{
+  "success": true,
+  "message": "Geração de tarefas registrada com sucesso",
+  "trabalho_id": 17,
+  "kpi_id": 42,
+  "status": "GERANDO_TAREFAS"
+}
+```
+
+Exatamente os 5 campos: `success` (`true`), `message` (PT-BR),
+`trabalho_id`, `kpi_id` e `status` (`"GERANDO_TAREFAS"` no momento do
+aceite).
+
+**Respostas** — ordem de verificação das pré-condições (research R6):
+
+| Status | Quando |
+|--------|--------|
+| **200 OK** | Trabalho `TAREFA` enfileirado; ack acima |
+| **400 Bad Request** | `id` não numérico (`"ID inválido"`) |
+| **404 Not Found** | KPI inexistente (`"KPI não encontrado: <id>"`) |
+| **409 Conflict** | **sem metas** (`CRIADO`/`Gerando Metas`/`Falha Metas` — lista vazia, Ollama nunca acionado) → `"KPI possui problemas: nenhuma meta registrada para geração de tarefas"`; **trava ativa** (≥1 tarefa persistida) → `"Tarefas já geradas para este KPI"`; **em andamento** (`GERANDO_TAREFAS` ou claim ocupado) → `"Já há um processamento em andamento para este KPI"`; **cooldown** (etapa `TAREFA` em `FALHA` aguardando retentativa) → `"Novo processamento disponível após <dd/mm/aaaa HH:mm>"` |
+| **500 Internal Server Error** | falha inesperada de persistência (envelope padrão); rollback: nenhum trabalho é gravado |
+
+> **Ciclo de status**: `GERANDO_TAREFAS` nasce de `PROCESSADO` no aceite e
+> retorna a `PROCESSADO` tanto em **sucesso** (tarefas gravadas + trabalho
+> `CONCLUIDO` na mesma transação) quanto em **falha** (JSON inválido ou
+> erro de transporte ⇒ rollback com **0 tarefas**, trabalho `FALHA` com
+> cooldown e o motivo PT-BR em `erro_processamento`). Resultado
+> observável via `GET /kpis/{id}` (campo `tarefas`).
+>
+> **Cooldown seletivo**: cooldown de `META`/`REQUISITO` **não** bloqueia
+> este endpoint — apenas a própria etapa `TAREFA` gera o 409 de cooldown
+> (contracts §5); a rechamada com tarefas já gravadas é rejeitada pela
+> trava única (FR-009).
+
+---
+
 ## Sincronia
 
-| Artefato | Situação (18/11/2026) |
+| Artefato | Situação (30/11/2026) |
 |----------|------------------------|
-| Código (`routes/route.go`) | 5 endpoints |
-| Coleção `scripts/postman_collection.json` | 16 requisições — caminhos e métodos coincidentes |
-| Esta referência | 5 endpoints — caminhos, métodos e status coincidentes com o código |
+| Código (`routes/route.go`) | 6 endpoints |
+| Coleção `scripts/postman_collection.json` | 24 requisições — caminhos e métodos coincidentes |
+| Esta referência | 6 endpoints — caminhos, métodos e status coincidentes com o código |
 
 Ver seção "Divergências encontradas" em [dados.md](./dados.md) para o registro
 completo de qualquer desvio (somente reportado; nenhum artefato alterado).

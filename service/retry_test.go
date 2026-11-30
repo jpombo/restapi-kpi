@@ -220,3 +220,67 @@ func TestElegivelTrabalho_RequisitoBloqueadoPorMetaAberta(t *testing.T) {
 func ptrTime(t time.Time) *time.Time {
 	return &t
 }
+
+// ---------------------------------------------------------------------------
+// T015 — US1: elegibilidade da etapa TAREFA (FR-004; research R4) —
+// bloqueio APENAS com META aberto do mesmo KPI; REQUISITO aberto não bloqueia
+// ---------------------------------------------------------------------------
+
+func TestElegivelTrabalho_Tarefa_BloqueadaApenasPorMetaAberta(t *testing.T) {
+	agora := time.Now()
+	tarefa := &models.TrabalhoGeracao{
+		ID: 9, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+		Status: models.TrabalhoPendente,
+	}
+	metaAberta := &models.TrabalhoGeracao{
+		ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta,
+		Status: models.TrabalhoPendente,
+	}
+	metaConcluida := &models.TrabalhoGeracao{
+		ID: 1, KPIID: 10, Tipo: models.TrabalhoTipoMeta,
+		Status: models.TrabalhoConcluido,
+	}
+	requisitoAberto := &models.TrabalhoGeracao{
+		ID: 2, KPIID: 10, Tipo: models.TrabalhoTipoRequisito,
+		Status: models.TrabalhoPendente,
+	}
+	metaOutroKPI := &models.TrabalhoGeracao{
+		ID: 3, KPIID: 99, Tipo: models.TrabalhoTipoMeta,
+		Status: models.TrabalhoPendente,
+	}
+
+	casos := []struct {
+		nome  string
+		metas []*models.TrabalhoGeracao
+		livre bool
+	}{
+		{"sem META no sweep → elegível", nil, true},
+		{"META aberta do mesmo KPI → aguarda na fila", []*models.TrabalhoGeracao{metaAberta}, false},
+		{"META concluída não bloqueia", []*models.TrabalhoGeracao{metaConcluida}, true},
+		{"REQUISITO aberto NÃO bloqueia (FR-004)", []*models.TrabalhoGeracao{requisitoAberto}, true},
+		{"META de outro KPI não bloqueia", []*models.TrabalhoGeracao{metaOutroKPI}, true},
+	}
+	for _, c := range casos {
+		t.Run(c.nome, func(t *testing.T) {
+			if got := ElegivelTrabalho(tarefa, agora, c.metas); got != c.livre {
+				t.Errorf("ElegivelTrabalho(TAREFA, %v) = %v, esperado %v", c.metas, got, c.livre)
+			}
+		})
+	}
+}
+
+func TestElegivelTrabalho_Tarefa_FalhaRespeitaCooldown(t *testing.T) {
+	ultima := time.Now().Add(-10 * time.Minute)
+	falha := &models.TrabalhoGeracao{
+		ID: 9, KPIID: 10, Tipo: models.TrabalhoTipoTarefa,
+		Status: models.TrabalhoFalha, TentativasFalha: 1,
+		DataUltimaTentativa: &ultima,
+	}
+
+	if ElegivelTrabalho(falha, ultima.Add(14*time.Minute), nil) {
+		t.Error("TAREFA em FALHA dentro do cooldown de 15 min não pode ser elegível")
+	}
+	if !ElegivelTrabalho(falha, ultima.Add(15*time.Minute), nil) {
+		t.Error("TAREFA em FALHA com cooldown vencido deveria ser elegível")
+	}
+}
