@@ -9,16 +9,24 @@ import (
 	"time"
 
 	"kpi-requirement-generator/models"
-	"kpi-requirement-generator/service"
 
 	"github.com/gorilla/mux"
 )
 
-type KPIHandler struct {
-	kpiService *service.KPIService
+// KPIProvider isola a fronteira do serviço atrás de uma interface estreita
+// (Constituição, Princípio III) para fake nos testes de contrato.
+type KPIProvider interface {
+	CreateKPIWithMetasAndGenerateRequirements(req *models.CreateKPIRequest) (*models.CompleteKPIResponse, error)
+	GetKPIWithMetas(kpiID uint) (*models.KPI, []models.Meta, error)
+	GenerateRequirementsForExistingKPI(kpiID uint) (*models.GeneratedRequirements, error)
+	GetAllKPIs() ([]models.KPIResponse, error)
 }
 
-func NewKPIHandler(kpiService *service.KPIService) *KPIHandler {
+type KPIHandler struct {
+	kpiService KPIProvider
+}
+
+func NewKPIHandler(kpiService KPIProvider) *KPIHandler {
 	return &KPIHandler{
 		kpiService: kpiService,
 	}
@@ -151,12 +159,30 @@ func validateRequest(req *models.CreateKPIRequest) error {
 func respondWithJSON(w http.ResponseWriter, status int, payload interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
+	// 304/204 não transportam corpo (Go descartaria o payload); o detalhe
+	// fica em log via respondWithError (docs/endpoints.md §POST /kpis).
+	if !bodyAllowedForStatus(status) {
+		return
+	}
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		log.Printf("Erro ao encode JSON: %v", err)
 	}
 }
 
+func bodyAllowedForStatus(status int) bool {
+	switch {
+	case status >= 100 && status <= 199:
+		return false
+	case status == http.StatusNoContent, status == http.StatusNotModified:
+		return false
+	}
+	return true
+}
+
 func respondWithError(w http.ResponseWriter, status int, message string) {
+	// Sempre registra em log: em 304 o corpo é descartado pelo HTTP e sem
+	// esta linha a causa da falha se perderia por completo.
+	log.Printf("Erro HTTP %d: %s", status, message)
 	respondWithJSON(w, status, map[string]interface{}{
 		"success":   false,
 		"error":     message,

@@ -151,6 +151,12 @@ func (db *DB) GetKPIByID(kpiID uint) (*models.KPI, []models.Meta, error) {
 		metas = append(metas, meta)
 	}
 
+	// RN-14: erro de driver no meio do resultset não pode virar leitura
+	// parcial silenciosa.
+	if err := rows.Err(); err != nil {
+		return &kpi, metas, err
+	}
+
 	return &kpi, metas, nil
 }
 

@@ -1,1 +1,16 @@
 .env
+
+# Backlog local (não versionado)
+.backlog
+
+# Estado local do opencode
+.opencode/
+
+# Go
+*.exe
+*.test
+*.out
+vendor/
+
+# OS
+.DS_Store

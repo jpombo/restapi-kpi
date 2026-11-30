@@ -1,0 +1,79 @@
+package service
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+
+	"kpi-requirement-generator/database"
+)
+
+// fakeGenerator implementa RequirementGenerator com resposta/erro
+// roteirizáveis e gatilho de bloqueio para cenários assíncronos (research D6).
+type fakeGenerator struct {
+	response string
+	err      error
+	release  chan struct{} // se non-nil, bloqueia até ser fechado
+	called   chan struct{} // sinaliza a primeira chamada
+	once     sync.Once
+	relOnce  sync.Once
+}
+
+func newFakeGenerator(response string, err error) *fakeGenerator {
+	return &fakeGenerator{
+		response: response,
+		err:      err,
+		called:   make(chan struct{}),
+	}
+}
+
+func newBlockingFakeGenerator() *fakeGenerator {
+	f := newFakeGenerator("", nil)
+	f.release = make(chan struct{})
+	return f
+}
+
+func (f *fakeGenerator) GenerateRequirements(kpiJSON string) (string, error) {
+	f.once.Do(func() { close(f.called) })
+	if f.release != nil {
+		<-f.release
+	}
+	return f.response, f.err
+}
+
+// releaseGenerator abre o gatilho de bloqueio de forma idempotente.
+func (f *fakeGenerator) releaseGenerator() {
+	if f.release != nil {
+		f.relOnce.Do(func() { close(f.release) })
+	}
+}
+
+// waitCalled aguarda o gerador ser invocado, com timeout de segurança
+// para a suíte não pendurar (research D6 — sem sleeps fixos).
+func (f *fakeGenerator) waitCalled(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("gerador não foi chamado dentro do tempo esperado")
+	}
+}
+
+// newMockDB cria um banco fakeado no seam database/sql (research D3) e
+// garante que as expectativas sejam verificadas ao fim do teste.
+func newMockDB(t *testing.T) (*database.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("falha ao criar sqlmock: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("expectativas do sqlmock não atendidas: %v", err)
+		}
+	})
+	return &database.DB{Conn: db}, mock
+}
