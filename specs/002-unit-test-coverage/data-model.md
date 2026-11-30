@@ -1,6 +1,6 @@
-# Phase 1 — Data Model: Testes Unitários e Portão de Cobertura
+# Fase 1 — Modelo de Dados: Testes Unitários e Portão de Cobertura
 
-**Feature**: 002-unit-test-coverage | **Data**: 2026-11-08
+**Feature**: 002-unit-test-coverage | **Data**: 08/11/2026
 
 Esta feature não altera dados em persistência nem contratos de endpoint; o
 modelo abaixo cobre (a) as estruturas de suporte aos testes (interfaces

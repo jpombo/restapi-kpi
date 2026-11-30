@@ -1,16 +1,16 @@
-# Feature Specification: Documentação do Projeto restapi-kpi
+# Especificação da Feature: Documentação do Projeto restapi-kpi
 
 **Feature Branch**: `001-project-documentation`
 
-**Created**: 2026-11-08
+**Criado**: 08/11/2026
 
 **Status**: Draft
 
-**Input**: User description: "Criar documentação do projeto, utilizar o código atual do projeto, evidenciar as fronteiras do projeto entrada: chamadas dos endpoints (router.go), processamento: chamada do Ollama, persistencia dos dados (salvar dados no MySQL) e por fim retornar para o chamador o status do processamento, por favor também gere/atualize o README.MD do projeto (mencionando que o mesmo é uma PoC de estudo)"
+**Entrada**: Descrição do usuário: "Criar documentação do projeto, utilizar o código atual do projeto, evidenciar as fronteiras do projeto entrada: chamadas dos endpoints (router.go), processamento: chamada do Ollama, persistencia dos dados (salvar dados no MySQL) e por fim retornar para o chamador o status do processamento, por favor também gere/atualize o README.MD do projeto (mencionando que o mesmo é uma PoC de estudo)"
 
-## Clarifications
+## Clarificações
 
-### Session 2026-11-08
+### Sessão 08/11/2026
 
 - Q: Quando a escrita da documentação revelar divergências entre o código, a
   coleção de validação (`scripts/postman_collection.json`) e o DDL
@@ -41,9 +41,9 @@
   estudo" + aviso de propósito de estudo em seção visível (verificável por
   leitura).
 
-## User Scenarios & Testing *(mandatory)*
+## Cenários de Usuário e Testes *(obrigatório)*
 
-### User Story 1 - Compreensão das fronteiras do sistema (Priority: P1)
+### User Story 1 - Compreensão das fronteiras do sistema (Prioridade: P1)
 
 Como novo desenvolvedor ou revisor do projeto, eu preciso de uma documentação
 que evidencie as quatro fronteiras do sistema, para entender rapidamente onde
@@ -54,16 +54,16 @@ cada responsabilidade começa e termina:
 3. **Persistência**: gravação dos dados no MySQL (transações).
 4. **Retorno**: resposta ao chamador com o status do processamento.
 
-**Why this priority**: sem esse mapa, nenhum outro documento é útil; é a base
+**Por que esta prioridade**: sem esse mapa, nenhum outro documento é útil; é a base
 para onboarding, revisões e para manter a separação de camadas exigida pela
 constituição do projeto.
 
-**Independent Test**: pode ser testada isoladamente abrindo apenas o documento
+**Teste independente**: pode ser testada isoladamente abrindo apenas o documento
 de arquitetura/fronteiras e verificando que um leitor consegue apontar, para
 cada fronteira, o que entra, o que sai e qual é a responsabilidade, sem ler o
 código-fonte.
 
-**Acceptance Scenarios**:
+**Cenários de aceitação**:
 
 1. **Given** a documentação de fronteiras existe, **When** o leitor consulta a
    seção de entrada, **Then** ele encontra todos os endpoints expostos com
@@ -80,20 +80,20 @@ código-fonte.
 
 ---
 
-### User Story 2 - README do projeto como porta de entrada (Priority: P2)
+### User Story 2 - README do projeto como porta de entrada (Prioridade: P2)
 
 Como visitante do repositório, eu preciso de um README.md atualizado que
 declare que o projeto é uma PoC de estudo e que me permita entender o propósito,
 subir o ambiente e validar os endpoints usando apenas o conteúdo do README.
 
-**Why this priority**: o README é a primeira (e por vezes única) fonte consultada;
+**Por que esta prioridade**: o README é a primeira (e por vezes única) fonte consultada;
 ele também é exigido pela constituição do projeto (Princípio IV).
 
-**Independent Test**: pode ser testada seguindo exclusivamente as instruções do
+**Teste independente**: pode ser testada seguindo exclusivamente as instruções do
 README em uma máquina limpa até ter o serviço respondendo e um endpoint
 validado via coleção Postman.
 
-**Acceptance Scenarios**:
+**Cenários de aceitação**:
 
 1. **Given** o repositório está aberto, **When** o leitor abre o README.md,
    **Then** ele lê explicitamente que o projeto é uma Proof of Concept (PoC) de
@@ -106,19 +106,19 @@ validado via coleção Postman.
 
 ---
 
-### User Story 3 - Referência executável de endpoints e banco (Priority: P3)
+### User Story 3 - Referência executável de endpoints e banco (Prioridade: P3)
 
 Como quem valida o projeto, eu preciso de uma referência de endpoints (payloads,
 respostas, códigos de status) alinhada à coleção Postman e ao DDL do banco,
 para reproduzir as validações sem inspecionar o código.
 
-**Why this priority**: depende das fronteiras já documentadas (P1) e completa o
+**Por que esta prioridade**: depende das fronteiras já documentadas (P1) e completa o
 pacote de documentação, mas o sistema já é utilizável sem ela.
 
-**Independent Test**: pode ser testada executando cada chamada descrita na
+**Teste independente**: pode ser testada executando cada chamada descrita na
 referência contra o serviço em execução e obtendo os resultados esperados.
 
-**Acceptance Scenarios**:
+**Cenários de aceitação**:
 
 1. **Given** a referência de endpoints existe, **When** o leitor executa a
    chamada de criação de KPI descrita, **Then** o serviço responde com o status
@@ -132,7 +132,7 @@ referência contra o serviço em execução e obtendo os resultados esperados.
 
 ---
 
-### Edge Cases
+### Casos de Borda
 
 - O que acontece quando a documentação e o código divergem? A documentação deve
   ser tratada como desatualizada: a mudança de endpoint/schemas exige atualização
@@ -145,9 +145,9 @@ referência contra o serviço em execução e obtendo os resultados esperados.
 - O que acontece quando a coleção Postman ou o DDL mudam sem a documentação?
   A revisão de PR deve bloquear a mudança (gates de qualidade da constituição).
 
-## Requirements *(mandatory)*
+## Requisitos *(obrigatório)*
 
-### Functional Requirements
+### Requisitos Funcionais
 
 - **FR-001**: A documentação MUST ser gerada a partir do código atual do
   projeto (não de suposições), refletindo rotas, camadas e fluxos reais.
@@ -201,11 +201,11 @@ referência contra o serviço em execução e obtendo os resultados esperados.
   (endpoints) → processamento (Ollama) → persistência (MySQL) → retorno do
   status ao chamador.
 
-### Key Entities *(include if feature involves data)*
+### Entidades-chave *(include if feature involves data)*
 
 - **Documento de arquitetura/fronteiras**: descreve as 4 fronteiras do sistema,
   o fluxo de dados entre elas e os contratos de entrada/saída de cada uma.
-- **README.md**: porta de entrada do repositório; propósito, setup, endpoints,
+- **README.md**: porta de entrada do repositório; propósito, preparação, endpoints,
   aviso de PoC.
 - **Referência de endpoints**: método, caminho, payload, resposta e status por
   endpoint; espelha a coleção Postman.
@@ -213,9 +213,9 @@ referência contra o serviço em execução e obtendo os resultados esperados.
   explicando as tabelas envolvidas no fluxo (indicador, kpi, meta,
   requisito_kpi).
 
-## Success Criteria *(mandatory)*
+## Critérios de Sucesso *(obrigatório)*
 
-### Measurable Outcomes
+### Resultados mensuráveis
 
 - **SC-001**: 100% dos endpoints existentes no código aparecem documentados com
   método, caminho, propósito e status — zero endpoints faltantes ao comparar a
@@ -229,14 +229,14 @@ referência contra o serviço em execução e obtendo os resultados esperados.
   coincidem com a coleção de validação de endpoints fornecida com o projeto
   (zero divergências em comparação). Fonte autoritativa em conflitos: o código
   (`routes/route.go` + handlers); divergências da coleção ou da documentação
-  em relação ao código entram no relatório de achados (report-only).
+  em relação ao código entram no relatório de achados (somente relatório).
 - **SC-005**: O README contém menção explícita de "PoC de estudo" e um aviso
   de propósito de estudo em seção visível (topo do documento) — verificável
   objetivamente por leitura, sem depender de opinião de revisor.
 - **SC-006**: Toda a documentação é escrita em PT-BR (100% dos textos,
   excluindo identificadores de código), verificado por revisão.
 
-## Assumptions
+## Premissas
 
 - A documentação será escrita em PT-BR conforme o Princípio VI da constituição
   (comunicação do projeto); os títulos de seção do template em inglês são

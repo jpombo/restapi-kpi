@@ -2,7 +2,6 @@ package routes
 
 import (
 	"kpi-requirement-generator/handlers"
-	"net/http"
 
 	"github.com/gorilla/mux"
 )
@@ -10,10 +9,9 @@ import (
 func SetupRoutes(handler *handlers.KPIHandler) *mux.Router {
 	router := mux.NewRouter()
 
-	// Middleware global (opcional)
-	router.Use(contentTypeMiddleware)
-
-	// Rotas de API
+	// BL-0014: sem middleware global de Content-Type — ele marcava 404/405
+	// do mux (corpo texto) como application/json. O header é setado apenas
+	// nos responders do serviço (handlers.respondWithJSON/respondWithError).
 	api := router.PathPrefix("/api/v1").Subrouter()
 
 	// Health check
@@ -23,15 +21,7 @@ func SetupRoutes(handler *handlers.KPIHandler) *mux.Router {
 	api.HandleFunc("/kpis", handler.CreateKPIWithMetas).Methods("POST")
 	api.HandleFunc("/kpis", handler.GetAllKPIs).Methods("GET")
 	api.HandleFunc("/kpis/{id}", handler.GetKPI).Methods("GET")
-	api.HandleFunc("/kpis/{id}/generate-requirements", handler.GenerateRequirementsForKPI).Methods("POST")
+	api.HandleFunc("/kpis/{id}/generate-structure", handler.GerarEstrutura).Methods("POST")
 
 	return router
-}
-
-// Middleware para garantir Content-Type
-func contentTypeMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		next.ServeHTTP(w, r)
-	})
 }

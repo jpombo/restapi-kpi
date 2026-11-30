@@ -208,3 +208,49 @@ func TestLoadConfig_AvisaQuandoModelAusente(t *testing.T) {
 		t.Errorf("esperava aviso de OLLAMA_MODEL ausente no log, obteve %q", logs.String())
 	}
 }
+
+// ---------------------------------------------------------------------------
+// BL-0007 — configuração numérica inválida
+// ---------------------------------------------------------------------------
+
+// BL-0007 (corrigido): valor não numérico em DB_PORT/OLLAMA_TIMEOUT não
+// pode virar 0 silenciosamente — default + aviso em log.
+func TestLoadConfig_ValorNaoNumericoUsaDefaultComAviso(t *testing.T) {
+	t.Setenv("DB_PORT", "abc")
+	t.Setenv("OLLAMA_TIMEOUT", "dez")
+	logs := captureLog(t)
+
+	cfg := LoadConfig()
+
+	if cfg.DBPort != 300 {
+		t.Errorf("DB_PORT inválido deveria cair no default 300, obteve %d", cfg.DBPort)
+	}
+	if cfg.OllamaTimeout != 600 {
+		t.Errorf("OLLAMA_TIMEOUT inválido deveria cair no default 600, obteve %d", cfg.OllamaTimeout)
+	}
+	if !strings.Contains(logs.String(), "DB_PORT") || !strings.Contains(logs.String(), "não é um número") {
+		t.Errorf("esperava aviso de DB_PORT inválido no log, obteve %q", logs.String())
+	}
+	if !strings.Contains(logs.String(), "OLLAMA_TIMEOUT") {
+		t.Errorf("esperava aviso de OLLAMA_TIMEOUT inválido no log, obteve %q", logs.String())
+	}
+}
+
+// BL-0007: valores numéricos válidos são usados sem aviso.
+func TestLoadConfig_ValorNumericoValidoSemAviso(t *testing.T) {
+	t.Setenv("DB_PORT", "3307")
+	t.Setenv("OLLAMA_TIMEOUT", "120")
+	logs := captureLog(t)
+
+	cfg := LoadConfig()
+
+	if cfg.DBPort != 3307 {
+		t.Errorf("DBPort divergente: %d", cfg.DBPort)
+	}
+	if cfg.OllamaTimeout != 120 {
+		t.Errorf("OllamaTimeout divergente: %d", cfg.OllamaTimeout)
+	}
+	if strings.Contains(logs.String(), "não é um número") {
+		t.Errorf("não deveria haver aviso de conversão: %q", logs.String())
+	}
+}

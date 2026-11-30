@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,8 @@ import (
 
 // fakeGenerator implementa RequirementGenerator com resposta/erro
 // roteirizáveis e gatilho de bloqueio para cenários assíncronos (research D6).
+// Metas e requisitos têm gatilhos INDEPENDENTES (goalsResponse/goalsErr vs
+// response/err) — FR-006/FR-014, SC-003.
 type fakeGenerator struct {
 	response string
 	err      error
@@ -19,6 +23,11 @@ type fakeGenerator struct {
 	called   chan struct{} // sinaliza a primeira chamada
 	once     sync.Once
 	relOnce  sync.Once
+
+	goalsResponse string
+	goalsErr      error
+	goalsN        atomic.Int32
+	reqsN         atomic.Int32
 }
 
 func newFakeGenerator(response string, err error) *fakeGenerator {
@@ -35,13 +44,38 @@ func newBlockingFakeGenerator() *fakeGenerator {
 	return f
 }
 
-func (f *fakeGenerator) GenerateRequirements(kpiJSON string) (string, error) {
+func (f *fakeGenerator) GenerateRequirements(ctx context.Context, kpiJSON string) (string, error) {
+	f.reqsN.Add(1)
 	f.once.Do(func() { close(f.called) })
 	if f.release != nil {
-		<-f.release
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			// Cancelamento (shutdown) aborta a geração em voo (FR-009).
+			return "", ctx.Err()
+		}
 	}
 	return f.response, f.err
 }
+
+// GenerateGoals é o gatilho independente da etapa de metas (FR-006).
+func (f *fakeGenerator) GenerateGoals(ctx context.Context, prompt string) (string, error) {
+	f.goalsN.Add(1)
+	f.once.Do(func() { close(f.called) })
+	if f.release != nil {
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return f.goalsResponse, f.goalsErr
+}
+
+// goalsCalls/reqsCalls expõem o número de invocações por etapa (SC-003).
+func (f *fakeGenerator) goalsCalls() int { return int(f.goalsN.Load()) }
+
+func (f *fakeGenerator) reqsCalls() int { return int(f.reqsN.Load()) }
 
 // releaseGenerator abre o gatilho de bloqueio de forma idempotente.
 func (f *fakeGenerator) releaseGenerator() {

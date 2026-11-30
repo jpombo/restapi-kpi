@@ -1,6 +1,6 @@
 # Quickstart — Validação da documentação (001-project-documentation)
 
-**Feature**: 001-project-documentation | **Data**: 2026-11-08
+**Feature**: 001-project-documentation | **Data**: 08/11/2026
 
 Guia de validação da feature documental: prova que a documentação existe,
 reflete o código e permite ao leitor operar o serviço. Não contém implementação
@@ -15,7 +15,7 @@ reflete o código e permite ao leitor operar o serviço. Não contém implementa
 - Coleção de validação em `scripts/postman_collection.json`.
 - Contrato canônico em [contracts/endpoints.md](./contracts/endpoints.md).
 
-## Setup
+## Preparação
 
 ```bash
 # 1. Banco de dados (DDL canônico)
@@ -111,7 +111,7 @@ fornecidas em sessão; `.env` local ajustado — arquivo gitignored).
 | V2 — Paridade (SC-001/SC-004) | **PASS** | 5/5 endpoints: `routes/route.go` ≡ `scripts/postman_collection.json` ≡ `README.md` ≡ `docs/endpoints.md` (caminhos, métodos); status 200/400/404/500/304 conferidos com `handlers/` |
 | V3 — Fronteiras (SC-003) | **PASS** | `docs/arquitetura.md`: tabela das 4 fronteiras com entra/sai, 2 diagramas Mermaid de sequência, diagrama de consultas, fluxos assíncrono × síncrono — legível sem código-fonte |
 | V4 — Fluxo completo (FR-003..FR-006) | **PASS** (com nota) | Criar KPI → **200** (id 3, payload conforme docs); `indicador_id` inexistente → **304**; JSON inválido → **400**; campo obrigatório ausente → **400**; listar → **200** (count 3); buscar id válido → **200**; id inexistente → **404**; id não numérico → **400**. Geração síncrona: Ollama respondeu dentro de 10 min e **2 requisitos persistidos** (`RT-001`/`tipo 1`, `RNF-001`/`tipo 2`, `APROVADO`, `OLLAMA_GENERATOR`). **Nota**: nesta máquina a geração excede 300 s (WriteTimeout) e a resposta 200 não é observável do cliente; timeouts do Ollama validados — falha assíncrona → apenas log; falha síncrona → **304** |
-| V5 — README (SC-002/SC-005) | **PASS (estático + medições)** | README contém "PoC de estudo" no topo, pré-requisitos obrigatórios × opcionais, config apenas com nomes de variáveis, DDL, execução e lista de endpoints. Medições dos passos de setup: DDL (re-execução idempotente) **0,09 s**, `go build` **1,6 s**, health **ok**; cronometragem integral de 15 min não reproduzível (ambiente já pré-configurado — medições por passo acima) |
+| V5 — README (SC-002/SC-005) | **PASS (estático + medições)** | README contém "PoC de estudo" no topo, pré-requisitos obrigatórios × opcionais, config apenas com nomes de variáveis, DDL, execução e lista de endpoints. Medições dos passos de preparação: DDL (re-execução idempotente) **0,09 s**, `go build` **1,6 s**, health **ok**; cronometragem integral de 15 min não reproduzível (ambiente já pré-configurado — medições por passo acima) |
 | V6 — Sem Ollama | **PASS** | Serviço reiniciado com `OLLAMA_URL` apontando para porta morta: health/lista/criação → **200**; `generate-requirements` → **304 em 11 ms** com `connection refused` no log; serviço 100% utilizável para CRUD sem Ollama |
 | V7 — PT-BR (SC-006) | **PASS** | README e docs/ em PT-BR; datas em dd/mm/aaaa (08/11/2026); nenhum valor de variável sensível (`DB_LOCAL`) presente nos arquivos; identificadores de código preservados em inglês |
 
@@ -121,7 +121,7 @@ com corpo vazio** (Go/HTTP não permite corpo em 304) — `docs/endpoints.md` e
 detalhe do erro existe apenas no log do serviço. Registrado em
 [docs/dados.md](../../docs/dados.md#observações).
 
-**Registro de divergências artefato × artefato (report-only)**: nenhuma
+**Registro de divergências artefato × artefato (somente relatório)**: nenhuma
 divergência de caminhos, métodos, tabelas ou colunas entre código, coleção e
 DDL — registro completo em
 [docs/dados.md](../../docs/dados.md#divergências-encontradas).

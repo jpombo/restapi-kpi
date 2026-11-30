@@ -1,10 +1,10 @@
-# Implementation Plan: Documentação do Projeto restapi-kpi
+# Plano de Implementação: Documentação do Projeto restapi-kpi
 
-**Branch**: `001-project-documentation` | **Date**: 2026-11-08 | **Spec**: [spec.md](./spec.md)
+**Branch**: `001-project-documentation` | **Data**: 08/11/2026 | **Especificação**: [spec.md](./spec.md)
 
-**Input**: Feature specification from `/specs/001-project-documentation/spec.md`
+**Entrada**: Especificação da feature em `/specs/001-project-documentation/spec.md`
 
-## Summary
+## Resumo
 
 Gerar a documentação completa do projeto (README.md na raiz + documentos em
 `docs/`) a partir do código atual, evidenciando as quatro fronteiras do sistema
@@ -16,42 +16,42 @@ Abordagem: documentação pura, sem alteração de código de produção; valida
 por checklist de paridade (docs × código × artefatos) e execução dos cenários
 do quickstart.
 
-## Technical Context
+## Contexto Técnico
 
-**Language/Version**: Go 1.21 (código existente, não alterado); documentação em Markdown (PT-BR)
+**Linguagem/Versão**: Go 1.21 (código existente, não alterado); documentação em Markdown (PT-BR)
 
-**Primary Dependencies**: gorilla/mux (rotas), go-sql-driver/mysql (persistência),
+**Dependências primárias**: gorilla/mux (rotas), go-sql-driver/mysql (persistência),
 godotenv (configuração), cliente HTTP próprio para Ollama (`ollama/client.go`)
 
-**Storage**: MySQL 8.x, banco `restmetas` — DDL canônico em `scripts/schema.sql`
+**Persistência**: MySQL 8.x, banco `restmetas` — DDL canônico em `scripts/schema.sql`
 (lido apenas como referência; não alterado)
 
-**Testing**: Sem testes unitários no projeto (PoC); validação desta feature via
+**Testes**: Sem testes unitários no projeto (PoC); validação desta feature via
 checklist de qualidade (`checklists/requirements.md`), checklist de paridade
 docs × código e execução da coleção de validação em `scripts/postman_collection.json`
 (gate da constituição: ≥80% de cobertura aplica-se a código de produção —
 esta feature não introduz código)
 
-**Target Platform**: Linux (servidor local `:8080`); máquina de dev antiga
+**Plataforma alvo**: Linux (servidor local `:8080`); máquina de dev antiga
 (Ubuntu, 24 GB RAM, Ollama saturando CPU — cenários do quickstart devem tolerar
 Ollama indisponível)
 
-**Project Type**: Web-service (REST) — feature é documentação do existente
+**Tipo de projeto**: Web-service (REST) — feature é documentação do existente
 
-**Performance Goals**: N/A (documentação); leitor novo monta ambiente em ≤15 min (SC-002),
+**Metas de desempenho**: N/A (documentação); leitor novo monta ambiente em ≤15 min (SC-002),
 identifica as 4 fronteiras em ≤10 min (SC-003)
 
-**Constraints**: PT-BR obrigatório (constituição VI); datas dd/mm/aaaa; R$ em
+**Restrições**: PT-BR obrigatório (constituição VI); datas dd/mm/aaaa; R$ em
 valores monetários; zero alterações em código, coleção e DDL (clarificação Q1);
 diagrama em texto versionável (clarificação Q2)
 
-**Scale/Scope**: 5 endpoints, 4 fronteiras, ~7 tabelas no DDL, 2 entregáveis de
+**Escala/Escopo**: 5 endpoints, 4 fronteiras, ~7 tabelas no DDL, 2 entregáveis de
 alto nível (README + `docs/`), artifacts da feature apenas em
 `specs/001-project-documentation/`
 
-## Constitution Check
+## Verificação da Constituição
 
-*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+*PORTÃO: deve passar antes da pesquisa da Fase 0. Re-check após o design da Fase 1.*
 
 | # | Princípio (constitution v1.1.0) | Status | Evidência no plano |
 |---|----------------------------------|--------|--------------------|
@@ -62,30 +62,30 @@ alto nível (README + `docs/`), artifacts da feature apenas em
 | V | Ollama Integration Resilience | PASS | Docs descrevem timeout (`OLLAMA_TIMEOUT`), comportamento assíncrono e falha controlada; quickstart valida cenário sem Ollama |
 | VI | PT-BR Localization & Communication | PASS | Toda documentação em PT-BR; datas dd/mm/aaaa; valores em R$ |
 
-**Gate result**: PASS — nenhuma violação; Complexity Tracking vazio.
+**Resultado do portão**: PASS — nenhuma violação; Rastreamento de complexidade vazio.
 
-**Re-check após Phase 1**: PASS — artifacts de design (research, data-model,
+**Re-check após Fase 1**: PASS — artifacts de design (research, data-model,
 contracts, quickstart) em PT-BR, sem alterações de código/schema, contrato de
 endpoints paritário com o código.
 
-## Project Structure
+## Estrutura do Projeto
 
-### Documentation (this feature)
+### Documentação (esta feature)
 
 ```text
 specs/001-project-documentation/
 ├── plan.md              # Este arquivo (/speckit.plan)
-├── research.md          # Phase 0 output
-├── data-model.md        # Phase 1 output
-├── quickstart.md        # Phase 1 output
-├── contracts/           # Phase 1 output
+├── research.md          # Fase 0 saída
+├── data-model.md        # Fase 1 saída
+├── quickstart.md        # Fase 1 saída
+├── contracts/           # Fase 1 saída
 │   └── endpoints.md     # Inventário canônico dos 5 endpoints
 ├── checklists/
 │   └── requirements.md  # Checklist de qualidade do spec
-└── tasks.md             # Phase 2 output (/speckit.tasks — NÃO criado aqui)
+└── tasks.md             # Fase 2 saída (comando /speckit.tasks — NÃO criado aqui)
 ```
 
-### Source Code (repository root)
+### Código-fonte (raiz do repositório)
 
 ```text
 README.md               # ATUALIZADO — porta de entrada, PoC de estudo (FR-007/FR-008)
@@ -103,12 +103,12 @@ scripts/schema.sql      # INTACTO (referência)
 scripts/postman_collection.json  # INTACTO (referência)
 ```
 
-**Structure Decision**: Feature de documentação pura. Entregáveis de produto
+**Decisão de estrutura**: Feature de documentação pura. Entregáveis de produto
 ficam na raiz (`README.md`) e em `docs/` (novo); artifacts de processo ficam
 em `specs/001-project-documentation/`. Nenhum diretório de código fonte é
 criado ou modificado — conforme clarificação Q1 (divergências são reportadas,
-não corrigidas) e Escopo (Assumptions do spec: somente documentação).
+não corrigidas) e Escopo (Premissas do spec: somente documentação).
 
-## Complexity Tracking
+## Rastreamento de complexidade
 
 Nenhuma violação de constituição a justificar.

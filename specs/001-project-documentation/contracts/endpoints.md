@@ -1,6 +1,6 @@
-# Contracts — Inventário canônico de endpoints
+# Contratos — Inventário canônico de endpoints
 
-**Feature**: 001-project-documentation | **Data**: 2026-11-08
+**Feature**: 001-project-documentation | **Data**: 08/11/2026
 
 Fonte da verdade: `routes/route.go` (código) e `handlers/kpi_handler.go`
 (status/respostas). A documentação de produto (`README.md`, `docs/endpoints.md`)

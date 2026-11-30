@@ -11,6 +11,10 @@
 *.test
 *.out
 vendor/
+/main
+
+# Segredos/ambiente (Constituição II — nunca versionar)
+.env
 
 # OS
 .DS_Store

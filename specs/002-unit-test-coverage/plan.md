@@ -1,10 +1,10 @@
-# Implementation Plan: Testes Unitários e Portão de Cobertura (Constituição III)
+# Plano de Implementação: Testes Unitários e Portão de Cobertura (Constituição III)
 
-**Branch**: `002-unit-test-coverage` | **Date**: 2026-11-08 | **Spec**: [spec.md](./spec.md)
+**Branch**: `002-unit-test-coverage` | **Data**: 08/11/2026 | **Especificação**: [spec.md](./spec.md)
 
-**Input**: Feature specification from `/specs/002-unit-test-coverage/spec.md`
+**Entrada**: Especificação da feature em `/specs/002-unit-test-coverage/spec.md`
 
-## Summary
+## Resumo
 
 Adicionar a primeira suíte de testes unitários do projeto, priorizando as regras
 de negócio internas da camada de serviço (FR-002, US1) e validando nas
@@ -20,50 +20,50 @@ reportados, não corrigidos (FR-007). Documentação durável em `docs/testes.md
 com listas de regras/contratos e instruções de medição (FR-008/FR-011,
 clarificação Q4).
 
-## Technical Context
+## Contexto Técnico
 
-**Language/Version**: Go 1.21 (module `kpi-requirement-generator`); suíte em
+**Linguagem/Versão**: Go 1.21 (module `kpi-requirement-generator`); suíte em
 `_test.go` com identificadores em inglês, mensagens human-facing em PT-BR
 (FR-009)
 
-**Primary Dependencies**: existentes e inalterados (gorilla/mux,
+**Dependências primárias**: existentes e inalterados (gorilla/mux,
 go-sql-driver/mysql, godotenv); nova dependência **somente de teste**:
 `github.com/DATA-DOG/go-sqlmock` (falso de driver SQL) + stdlib
 `testing`/`net/http/httptest`
 
-**Storage**: MySQL 8.x, banco `restmetas` — **nunca acessado pelos testes**;
+**Persistência**: MySQL 8.x, banco `restmetas` — **nunca acessado pelos testes**;
 fronteira de banco faked via sqlmock injetado em `database.DB{Conn}` (FR-004)
 
-**Testing**: `go test` (stdlib) + `go tool cover` com `-coverpkg` explícito
+**Testes**: `go test` (stdlib) + `go tool cover` com `-coverpkg` explícito
 excluindo `main`, `routes`, `config` (base da cobertura, clarificações Q1/Q3);
 meta ≥ 80% (FR-001)
 
-**Target Platform**: Linux (servidor local `:8080` apenas em execução real);
+**Plataforma alvo**: Linux (servidor local `:8080` apenas em execução real);
 suíte deve rodar em máquina de dev antiga (Ubuntu, 24 GB RAM) sem MySQL nem
 Ollama ativos (FR-005)
 
-**Project Type**: Web-service (REST) — feature de testes + refatoração mínima
+**Tipo de projeto**: Web-service (REST) — feature de testes + refatoração mínima
 de isolação (interfaces estreitas) sem mudança de contrato externo
 
-**Performance Goals**: suíte completa < 60 s na máquina de dev, sem I/O de
+**Metas de desempenho**: suíte completa < 60 s na máquina de dev, sem I/O de
 rede externa nem esperas fixas longas (testes assíncronos coordenados por
 canais, com timeout de segurança)
 
-**Constraints**: PT-BR obrigatório (constituição VI); cobertura ≥ 80% é gate
+**Restrições**: PT-BR obrigatório (constituição VI); cobertura ≥ 80% é gate
 de conclusão (FR-001/FR-006); nenhum teste pode exigir servidor vivo
 (FR-004/FR-005); comportamento atual preservado — defeitos só reportados
 (FR-007); zero mudança em endpoints, payloads, DDL, coleção Postman (FR-010)
 
-**Scale/Scope**: ~1.250 LOC de produção em 7 arquivos (handlers, service,
+**Escala/Escopo**: ~1.250 LOC de produção em 7 arquivos (handlers, service,
 database, models, ollama, routes, config + main); 5 endpoints; suíte nova em
 4 pacotes testáveis (`handlers`, `service`, `database`, `ollama`); base de
 cobertura = esses 4 pacotes + `models` (sem função cobrir — sem impacto no
 denominador); artefatos da feature apenas em `specs/002-unit-test-coverage/`
 e `docs/testes.md`
 
-## Constitution Check
+## Verificação da Constituição
 
-*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+*PORTÃO: deve passar antes da pesquisa da Fase 0. Re-check após o design da Fase 1.*
 
 | # | Princípio (constitution v1.1.0) | Status | Evidência no plano |
 |---|----------------------------------|--------|--------------------|
@@ -74,32 +74,32 @@ e `docs/testes.md`
 | V | Ollama Integration Resilience | PASS | Testes do cliente Ollama via `httptest` cobrem status ≠ 200, resposta malformada e falha de rede → erro controlado (US2.8); serviço de geração faked — suíte nunca depende de Ollama; sem chamadas paralelas ilimitadas nos testes |
 | VI | PT-BR Localization & Communication | PASS | Mensagens de falha dos testes e saídas human-facing em PT-BR; identificadores de teste em inglês (convenção Go); asserções reproduzem mensagens PT-BR da API |
 
-**Gate result**: PASS — nenhuma violação; Complexity Tracking vazio.
+**Resultado do portão**: PASS — nenhuma violação; Rastreamento de complexidade vazio.
 
-**Re-check após Phase 1**: PASS — artifacts de design (research, data-model,
+**Re-check após Fase 1**: PASS — artifacts de design (research, data-model,
 contracts, quickstart) em PT-BR; interfaces estreitas adicionadas não alteram
 comportamento observável (adaptadores naturais: `*ollama.Client` e
 `*service.KPIService` já satisfazem as interfaces); contrato de fronteira
 paritário com `handlers/kpi_handler.go`.
 
-## Project Structure
+## Estrutura do Projeto
 
-### Documentation (this feature)
+### Documentação (esta feature)
 
 ```text
 specs/002-unit-test-coverage/
 ├── plan.md              # Este arquivo (/speckit.plan)
-├── research.md          # Phase 0 output
-├── data-model.md        # Phase 1 output
-├── quickstart.md        # Phase 1 output
-├── contracts/           # Phase 1 output
+├── research.md          # Fase 0 saída
+├── data-model.md        # Fase 1 saída
+├── quickstart.md        # Fase 1 saída
+├── contracts/           # Fase 1 saída
 │   └── boundary-contracts.md
 ├── checklists/
 │   └── requirements.md  # Checklist de qualidade do spec (já existente)
-└── tasks.md             # Phase 2 output (/speckit.tasks — NÃO criado por /speckit.plan)
+└── tasks.md             # Fase 2 saída (/speckit.tasks — NÃO criado por /speckit.plan)
 ```
 
-### Source Code (repository root)
+### Código-fonte (raiz do repositório)
 
 ```text
 handlers/
@@ -128,14 +128,14 @@ docs/
 └── testes.md                    # NOVO — FR-008/FR-011: como rodar/medir + listas de regras e contratos
 ```
 
-**Structure Decision**: testes `_test.go` colocados junto aos pacotes de
+**Decisão de estrutura**: testes `_test.go` colocados junto aos pacotes de
 produção (convenção Go — nenhum diretório `tests/`); cobertura medida só nos
 pacotes incluídos (`handlers`, `service`, `database`, `models`, `ollama`) via
 `-coverpkg` explícito; exclusões de bootstrap/rotas/config conforme
 clarificações Q1 e Q3; documentação durável em `docs/testes.md` (Q4).
 
-## Complexity Tracking
+## Rastreamento de complexidade
 
-> **Fill ONLY if Constitution Check has violations that must be justified**
+> **Fill ONLY if Verificação da Constituição has violations that must be justified**
 
 Nenhuma violação — tabela vazia.

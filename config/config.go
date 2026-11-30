@@ -39,9 +39,10 @@ func LoadConfig() *Config {
 		log.Printf("Fallback scripts/ollama.env indisponível (%v)", err)
 	}
 
-	// Garantir que a variável de ambiente seja lida
-	dbPort, _ := strconv.Atoi(getEnv("DB_PORT", "300"))
-	ollamaTimeout, _ := strconv.Atoi(getEnv("OLLAMA_TIMEOUT", "600"))
+	// Garantir que a variável de ambiente seja lida. BL-0007: valor não
+	// numérico não pode virar 0 silenciosamente — default + aviso em log.
+	dbPort := getEnvInt("DB_PORT", 300)
+	ollamaTimeout := getEnvInt("OLLAMA_TIMEOUT", 600)
 
 	cfg := &Config{
 		DBHost:        getEnv("DB_HOST", ""),
@@ -66,4 +67,20 @@ func getEnv(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+// getEnvInt lê uma variável numérica; em ausência usa defaultValue e, em
+// valor não convertível, registra AVISO e cai para o default (BL-0007) —
+// nunca expõe 0 silencioso (porta 0 no DSN / timeout 0 no HTTP client).
+func getEnvInt(key string, defaultValue int) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return defaultValue
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		log.Printf("AVISO: %s=%q não é um número inteiro; usando default %d", key, raw, defaultValue)
+		return defaultValue
+	}
+	return v
 }

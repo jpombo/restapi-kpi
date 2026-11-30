@@ -1,16 +1,16 @@
-# Feature Specification: Testes Unitários e Portão de Cobertura (Constituição III)
+# Especificação da Feature: Testes Unitários e Portão de Cobertura (Constituição III)
 
 **Feature Branch**: `002-unit-test-coverage`
 
-**Created**: 2026-11-08
+**Criado**: 08/11/2026
 
 **Status**: Draft
 
-**Input**: User description: "adicione testes unitários ao projeto para que o mesmo respeite a regra definida no documento de contitution relacionado a cobertura de testes, priorizar as regras de negocio interna ao projeto de api e valide nas fronteiras apenas os contratos de envio dos dados e condicionais de tratativa de erros;"
+**Entrada**: Descrição do usuário: "adicione testes unitários ao projeto para que o mesmo respeite a regra definida no documento de contitution relacionado a cobertura de testes, priorizar as regras de negocio interna ao projeto de api e valide nas fronteiras apenas os contratos de envio dos dados e condicionais de tratativa de erros;"
 
-## Clarifications
+## Clarificações
 
-### Session 2026-11-08
+### Sessão 08/11/2026
 
 - Q: Qual deve ser a base de cálculo do portão de cobertura de 80% — todo o
   repositório, ou apenas os pacotes com regras de negócio e fronteiras?
@@ -30,9 +30,9 @@
   Artefato durável em `docs/`, incluindo também as instruções de execução e
   medição de cobertura (opção A).
 
-## User Scenarios & Testing *(mandatory)*
+## Cenários de Usuário e Testes *(obrigatório)*
 
-### User Story 1 - Regras de negócio internas cobertas por testes (Priority: P1)
+### User Story 1 - Regras de negócio internas cobertas por testes (Prioridade: P1)
 
 Como desenvolvedor e revisor do projeto, preciso que as regras de negócio
 internas da API — a orquestração de criação de KPI com metas, as regras de
@@ -45,15 +45,15 @@ onde mora o risco real de regressão. As dependências externas (banco e Ollama)
 são substituídas por dublês, de modo que os testes exercitem apenas a lógica
 própria do projeto.
 
-**Why this priority**: é o cerne do que a Constituição (Princípio III) exige —
+**Por que esta prioridade**: é o cerne do que a Constituição (Princípio III) exige —
 80% de cobertura só tem valor se cobrirem as regras de negócio; sem ela, as
 demais histórias não protegem a lógica interna.
 
-**Independent Test**: Pode ser validada isoladamente ao executar a suíte de
+**Teste independente**: Pode ser validada isoladamente ao executar a suíte de
 testes da camada de processamento sem nenhum serviço externo ativo e observar
 que os cenários de sucesso e de falha das regras de negócio passam.
 
-**Acceptance Scenarios**:
+**Cenários de aceitação**:
 
 1. **Given** um pedido de criação de KPI válido com indicador existente,
    **When** a criação é processada com todas as inserções bem-sucedidas,
@@ -88,7 +88,7 @@ que os cenários de sucesso e de falha das regras de negócio passam.
 
 ---
 
-### User Story 2 - Contratos e condicionais de erro nas fronteiras (Priority: P2)
+### User Story 2 - Contratos e condicionais de erro nas fronteiras (Prioridade: P2)
 
 Como revisor de contratos da API, preciso que os testes nos pontos de
 fronteira (recebimento das requisições HTTP e chamada ao serviço externo de
@@ -98,16 +98,16 @@ devolvida — e (b) as condicionais de tratativa de erros — qual falha produz
 qual status HTTP e qual mensagem. Nada além disso: sem asserções sobre
 detalhes internos de implementação nas fronteiras.
 
-**Why this priority**: protege o contrato público sem duplicar a cobertura da
+**Por que esta prioridade**: protege o contrato público sem duplicar a cobertura da
 camada interna; mantém os testes de fronteira estáveis e livres de acoplamento
 à implementação.
 
-**Independent Test**: Pode ser validada ao submeter requisições de teste com
+**Teste independente**: Pode ser validada ao submeter requisições de teste com
 corpos válidos, corpos inválidos, campos ausentes e IDs inválidos, verificando
 apenas status, presença dos campos obrigatórios da resposta e mensagens de
 erro.
 
-**Acceptance Scenarios**:
+**Cenários de aceitação**:
 
 1. **Given** uma requisição de criação com corpo que não é JSON válido,
    **When** o corpo é processado,
@@ -147,20 +147,20 @@ erro.
 
 ---
 
-### User Story 3 - Portão de cobertura mensurável e executável (Priority: P3)
+### User Story 3 - Portão de cobertura mensurável e executável (Prioridade: P3)
 
 Como revisor do repositório, preciso poder medir a cobertura de testes antes
 de considerar qualquer mudança completa e obter resultado ≥ 80%, sabendo
 exatamente como reproduzir a medição, conforme o Princípio III da Constituição.
 
-**Why this priority**: sem o portão mensurável, não há forma objetiva de
+**Por que esta prioridade**: sem o portão mensurável, não há forma objetiva de
 confirmar compliance; porém ele só tem valor depois que as histórias 1 e 2
 existirem.
 
-**Independent Test**: Pode ser validada executando a medição de cobertura em
+**Teste independente**: Pode ser validada executando a medição de cobertura em
 clone limpo e confirmando o percentual ≥ 80% com todos os testes verdes.
 
-**Acceptance Scenarios**:
+**Cenários de aceitação**:
 
 1. **Given** a suíte de testes completa implementada, **When** a medição de
    cobertura é executada em ambiente limpo, **Then** o resultado reportado é
@@ -174,7 +174,7 @@ clone limpo e confirmando o percentual ≥ 80% com todos os testes verdes.
 
 ---
 
-### Edge Cases
+### Casos de Borda
 
 - Resposta do Ollama com texto antes e depois do JSON → o JSON ainda é
   extraído corretamente.
@@ -194,9 +194,9 @@ clone limpo e confirmando o percentual ≥ 80% com todos os testes verdes.
 - Dublê do banco sinalizando erro de comunicação → erro propagado, nunca
   sucesso parcial.
 
-## Requirements *(mandatory)*
+## Requisitos *(obrigatório)*
 
-### Functional Requirements
+### Requisitos Funcionais
 
 - **FR-001**: A suíte de testes do projeto DEVE atingir no mínimo 80% de
   cobertura de código, conforme o Princípio III da Constituição; a base de
@@ -239,7 +239,7 @@ clone limpo e confirmando o percentual ≥ 80% com todos os testes verdes.
   contratos e condicionais de erro das fronteiras, para que revisores
   possam revalidar SC-003 e SC-004.
 
-### Key Entities
+### Entidades-chave
 
 - **Regra de negócio (testável)**: cada regra interna de orquestração,
   transação, validação de existência, interpretação de resposta externa e
@@ -250,9 +250,9 @@ clone limpo e confirmando o percentual ≥ 80% com todos os testes verdes.
 - **Resultado de cobertura**: percentual medido sobre a base definida em
   FR-001, usado como portão de conclusão (≥ 80%).
 
-## Success Criteria *(mandatory)*
+## Critérios de Sucesso *(obrigatório)*
 
-### Measurable Outcomes
+### Resultados mensuráveis
 
 - **SC-001**: A medição de cobertura do projeto (base: projeto inteiro,
   exceto bootstrap/inicialização, mapeamento de rotas e carga de configuração)
@@ -273,7 +273,7 @@ clone limpo e confirmando o percentual ≥ 80% com todos os testes verdes.
   estática, testes e cobertura) passam todas na mesma mudança, sem regressão
   do comportamento observável da API.
 
-## Assumptions
+## Premissas
 
 - A meta de 80% é medida sobre o projeto inteiro, exceto
   bootstrap/inicialização, mapeamento de rotas e carga de configuração —

@@ -1,6 +1,6 @@
-# Phase 1 — Data Model: Documentação do Projeto restapi-kpi
+# Fase 1 — Modelo de Dados: Documentação do Projeto restapi-kpi
 
-**Feature**: 001-project-documentation | **Data**: 2026-11-08
+**Feature**: 001-project-documentation | **Data**: 08/11/2026
 
 Esta feature não altera dados em persistência; o modelo abaixo cobre (a) as
 entidades de documentação que serão criadas e (b) as entidades de domínio que a

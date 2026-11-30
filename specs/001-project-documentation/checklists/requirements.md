@@ -1,43 +1,43 @@
-# Specification Quality Checklist: Documentação do Projeto restapi-kpi
+# Checklist de Qualidade da Especificação: Documentação do Projeto restapi-kpi
 
-**Purpose**: Validate specification completeness and quality before proceeding to planning
-**Created**: 2026-11-08
+**Propósito**: Validar a completude e a qualidade da especificação antes de prosseguir ao planejamento
+**Criado**: 08/11/2026
 **Feature**: [spec.md](../spec.md)
 
-## Content Quality
+## Qualidade do Conteúdo
 
-- [x] No implementation details (languages, frameworks, APIs)
-- [x] Focused on user value and business needs
-- [x] Written for non-technical stakeholders
-- [x] All mandatory sections completed
+- [x] Sem detalhes de implementação (linguagens, frameworks, APIs)
+- [x] Focado no valor de usuário e nas necessidades de negócio
+- [x] Escrito para stakeholders não técnicos
+- [x] Todas as seções obrigatórias preenchidas
 
-## Requirement Completeness
+## Completude dos Requisitos
 
-- [x] No [NEEDS CLARIFICATION] markers remain
-- [x] Requirements are testable and unambiguous
-- [x] Success criteria are measurable
-- [x] Success criteria are technology-agnostic (no implementation details)
-- [x] All acceptance scenarios are defined
-- [x] Edge cases are identified
-- [x] Scope is clearly bounded
-- [x] Dependencies and assumptions identified
+- [x] Nenhum marcador [NEEDS CLARIFICATION] permanece
+- [x] Requisitos são testáveis e inequívocos
+- [x] Critérios de sucesso são mensuráveis
+- [x] Critérios de sucesso são agnósticos de tecnologia (sem detalhes de implementação)
+- [x] Todos os cenários de aceitação estão definidos
+- [x] Casos de borda estão identificados
+- [x] Escopo está claramente delimitado
+- [x] Dependências e premissas identificadas
 
-## Feature Readiness
+## Prontidão da Feature
 
-- [x] All functional requirements have clear acceptance criteria
-- [x] User scenarios cover primary flows
-- [x] Feature meets measurable outcomes defined in Success Criteria
-- [x] No implementation details leak into specification
+- [x] Todos os requisitos funcionais têm critérios de aceitação claros
+- [x] Cenários de usuário cobrem os fluxos principais
+- [x] Feature atinge os resultados mensuráveis definidos nos Critérios de Sucesso
+- [x] Nenhum detalhe de implementação vaza para a especificação
 
-## Notes
+## Observações
 
-- Validation pass 1: SC-004 referenced a specific tool ("Postman") — reworded
-  to the technology-agnostic "coleção de validação de endpoints fornecida com
-  o projeto". Re-validated: pass.
-- References to existing system components (endpoints, Ollama, MySQL, DDL e
-  coleção Postman) are the *subject matter* of the documentation being
-  specified (what must be documented), not implementation choices introduced
-  by this feature. Assumptions confirm scope is documentation-only.
-- No [NEEDS CLARIFICATION] markers were required; defaults documented in the
-  Assumptions section (docs layout in `README.md` + `docs/`, PT-BR per
-  constitution, current API semantics preserved as-is).
+- Validação passo 1: SC-004 referenciava uma ferramenta específica ("Postman") —
+  reformulado para o termo agnóstico de tecnologia "coleção de validação de
+  endpoints fornecida com o projeto". Revalidação: aprovado.
+- Referências a componentes existentes do sistema (endpoints, Ollama, MySQL, DDL
+  e coleção Postman) são o *assunto* da documentação sendo especificada (o que
+  deve ser documentado), não escolhas de implementação trazidas por esta
+  feature. As premissas confirmam que o escopo é apenas de documentação.
+- Nenhum marcador [NEEDS CLARIFICATION] foi necessário; padrões documentados na
+  seção de Premissas (layout dos docs em `README.md` + `docs/`, PT-BR conforme
+  a constituição, semântica atual da API preservada como está).

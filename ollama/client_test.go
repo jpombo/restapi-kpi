@@ -1,6 +1,7 @@
 package ollama
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -32,7 +33,7 @@ func TestGenerateRequirements_ContratoRequest(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "llama3")
-	out, err := client.GenerateRequirements(`{"id":1}`)
+	out, err := client.GenerateRequirements(context.Background(), `{"id":1}`)
 	if err != nil {
 		t.Fatalf("esperava sucesso, obteve erro: %v", err)
 	}
@@ -71,7 +72,7 @@ func TestGenerateRequirements_StatusErro(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "llama3")
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	if err == nil {
 		t.Fatal("esperava erro para status 500")
 	}
@@ -88,7 +89,7 @@ func TestGenerateRequirements_RespostaMalformada(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "llama3")
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	if err == nil {
 		t.Fatal("esperava erro de decodificação")
 	}
@@ -103,7 +104,7 @@ func TestGenerateRequirements_ServidorIndisponivel(t *testing.T) {
 	srv.Close() // servidor cai antes da chamada
 
 	client := NewClient(url, "llama3")
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	if err == nil {
 		t.Fatal("esperava erro de conexão")
 	}
@@ -129,7 +130,7 @@ func TestGenerateRequirements_Timeout(t *testing.T) {
 	}
 
 	start := time.Now()
-	_, err := client.GenerateRequirements("{}")
+	_, err := client.GenerateRequirements(context.Background(), "{}")
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -233,6 +234,24 @@ func TestGenerateRequirementsWithProgress_StatusErro(t *testing.T) {
 	}
 }
 
+// BL-0015 (corrigido): falha de transporte embrulhada com o mesmo prefixo
+// das demais variantes ("erro ao chamar Ollama").
+func TestGenerateRequirementsWithProgress_ErroTransporteComContexto(t *testing.T) {
+	// servidor fechado antes da chamada → dial falha
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+
+	client := NewClient(url, "llama3")
+	_, err := client.GenerateRequirementsWithProgress("{}")
+	if err == nil {
+		t.Fatal("esperava erro de transporte")
+	}
+	if !strings.Contains(err.Error(), "erro ao chamar Ollama") {
+		t.Errorf("erro deveria ter prefixo 'erro ao chamar Ollama', obteve: %v", err)
+	}
+}
+
 func TestGenerateRequirementsWithProgress_Sucesso(t *testing.T) {
 	var got GenerateRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -275,5 +294,158 @@ func TestNewClientWithTimeout(t *testing.T) {
 	client := NewClientWithTimeout("http://localhost:11434", "llama3", 5)
 	if client.HTTPClient.Timeout != 5*time.Second {
 		t.Errorf("timeout esperado 5s, obteve %v", client.HTTPClient.Timeout)
+	}
+}
+
+// T023 — cancelamento do context aborta a request prontamente (research R6).
+func TestGenerateRequirements_CancelamentoContexto(t *testing.T) {
+	recebido := make(chan struct{})
+	liberar := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(recebido)
+		// Segura o handler até o teste concluir; o aborto é do lado do
+		// cliente (context cancelado) — não depende do detection server-side.
+		select {
+		case <-r.Context().Done():
+		case <-liberar:
+		}
+	}))
+	defer srv.Close()
+	defer close(liberar) // roda antes de srv.Close (LIFO) — evita pendurar
+
+	client := NewClient(srv.URL, "modelo-teste")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.GenerateRequirements(ctx, `{"id":1}`)
+		done <- err
+	}()
+
+	select {
+	case <-recebido:
+	case <-time.After(2 * time.Second):
+		t.Fatal("servidor não recebeu a request")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("esperava erro após cancelar o context")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelamento não abortou a request (hang)")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T018 — US1: GenerateGoals com o mesmo contrato de cancelamento/timeout
+// (research R7; Constituição V)
+// ---------------------------------------------------------------------------
+
+func TestGenerateGoals_CancelamentoContexto(t *testing.T) {
+	recebido := make(chan struct{})
+	liberar := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(recebido)
+		select {
+		case <-r.Context().Done():
+		case <-liberar:
+		}
+	}))
+	defer srv.Close()
+	defer close(liberar)
+
+	client := NewClient(srv.URL, "modelo-teste")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.GenerateGoals(ctx, `{"objetivo":"reduzir falhas"}`)
+		done <- err
+	}()
+
+	select {
+	case <-recebido:
+	case <-time.After(2 * time.Second):
+		t.Fatal("servidor não recebeu a request de GenerateGoals")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("esperava erro após cancelar o context")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelamento não abortou GenerateGoals (hang)")
+	}
+}
+
+// TestGenerateGoals_TimeoutCliente: GenerateGoals respeita o timeout do
+// HTTPClient — em produção alimentado por OLLAMA_TIMEOUT via
+// NewClientWithTimeout (config, research R7).
+func TestGenerateGoals_TimeoutCliente(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.Write([]byte(`{"response":"tarde demais"}`))
+	}))
+	defer srv.Close()
+
+	client := &Client{
+		BaseURL:   srv.URL,
+		ModelName: "llama3",
+		HTTPClient: &http.Client{
+			Timeout: 50 * time.Millisecond,
+		},
+	}
+
+	start := time.Now()
+	_, err := client.GenerateGoals(context.Background(), "{}")
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("esperava erro de timeout")
+	}
+	if !strings.Contains(err.Error(), "erro ao chamar Ollama") {
+		t.Errorf("mensagem de erro inesperada: %v", err)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Errorf("timeout do cliente não foi respeitado: levou %v", elapsed)
+	}
+}
+
+// Contrato de envio de GenerateGoals: mesmo builder de request da geração
+// (api/generate, Temperature 0.3, Stream false — research R7).
+func TestGenerateGoals_ContratoRequest(t *testing.T) {
+	var got GenerateRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/generate" {
+			t.Errorf("path esperado /api/generate, obteve %s", r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Errorf("corpo da requisição não é JSON válido: %v", err)
+		}
+		w.Write([]byte(`{"response":"{\"metas_sugeridas\":[]}"}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "llama3")
+	out, err := client.GenerateGoals(context.Background(), `{"objetivo":"reduzir falhas"}`)
+	if err != nil {
+		t.Fatalf("esperava sucesso, obteve erro: %v", err)
+	}
+	if out != `{"metas_sugeridas":[]}` {
+		t.Errorf("resposta divergente: %q", out)
+	}
+	if got.Model != "llama3" || got.Prompt != `{"objetivo":"reduzir falhas"}` {
+		t.Errorf("payload divergente: %+v", got)
+	}
+	if got.Stream != false || got.Temperature != 0.3 {
+		t.Errorf("builder divergente: stream=%v temperature=%v", got.Stream, got.Temperature)
 	}
 }
